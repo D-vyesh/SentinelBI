@@ -6,7 +6,8 @@ import importlib.util
 from pathlib import Path
 
 from httpx import AsyncClient
-from pytest import MonkeyPatch
+from pydantic import ValidationError
+from pytest import MonkeyPatch, raises
 
 from app.core.config import Settings
 
@@ -53,6 +54,12 @@ def test_settings_resolves_gemini_and_sync_db_aliases(
     )
     s3 = Settings()
     assert s3.database_url_sync_compatible.endswith("@127.0.0.1:5432/sentinelbi")
+
+
+def test_settings_rejects_placeholder_secrets_in_production() -> None:
+    """Verify non-development environments reject CHANGE_ME DB passwords and weak HMAC keys."""
+    with raises(ValidationError):
+        Settings(environment="production")
 
 
 def test_forbidden_retired_libraries_not_installed() -> None:

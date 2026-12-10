@@ -33,6 +33,7 @@ coverage/
 
 # Lakehouse local state
 lakehouse/*.db
+lakehouse/warehouse/
 *.duckdb
 
 # OS & editor files
