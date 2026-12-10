@@ -1,0 +1,30 @@
+{
+  "sentinelbi-safety-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pre-tool-safety.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "sentinelbi-auto-formatter": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/post-tool-format.mjs",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+---
+name: seed-retail-warehouse
+description: >-
+  Runs Alembic migrations, creates 24 monthly fact_sales partitions, configures
+  FORCE RLS roles and audit triggers, seeds 500,050 sales rows + 864,000
+  inventory rows + 3 statistical anomalies, indexes hybrid embeddings, and
+  writes an Apache Iceberg snapshot.
+---
+
+# Seed SentinelBI Retail Warehouse & Lakehouse
+
+## Steps
+
+1. Verify Postgres 18 and Redis 8 containers are healthy (`docker compose ps`).
+2. Execute `uv run alembic upgrade head` to create star schema tables, 24 monthly partitions (`2025-01` to `2026-12`), `FORCE ROW LEVEL SECURITY` policies, `sentinel_reader` role (`plan_cache_mode = force_custom_plan`), and `audit.query_ledger` triggers (`UPDATE`/`DELETE` + `BEFORE TRUNCATE`, `ENABLE ALWAYS`).
+3. Run `uv run python -m app.db.seed --seed 42` to generate deterministic retail data (4 regions, 48 stores, 500 SKUs, 25k customers, 500,050 sales, 864,000 inventory snapshots) plus the 3 calibrated anomalies (APAC margin drop, EMEA stockout spike, NA demand surge).
+4. Run `ANALYZE` across all partitions so PostgreSQL planner statistics reflect real row counts.
+5. Run `uv run python -m app.semantic.indexer` to populate `semantic_catalog_embeddings` (`HNSW` + `'english'` and `'simple'` `tsvector` GIN indexes).
+6. Run `uv run python -m app.lakehouse.sync_iceberg` to export partitioned Parquet into the local PyIceberg SQLite catalog and verify DuckDB 2.0 `iceberg_scan` row parity.

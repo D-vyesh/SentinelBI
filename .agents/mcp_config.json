@@ -1,0 +1,34 @@
+{
+  "mcpServers": {
+    "postgres-readonly": {
+      "command": "uvx",
+      "args": [
+        "postgres-mcp",
+        "--access-mode=restricted"
+      ],
+      "timeoutSeconds": 180
+    },
+    "azure-readonly": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@azure/mcp@latest",
+        "server",
+        "start",
+        "--read-only"
+      ],
+      "timeoutSeconds": 180
+    },
+    "context7": {
+      "serverUrl": "https://mcp.context7.com/mcp",
+      "timeoutSeconds": 120
+    },
+    "github-readonly": {
+      "serverUrl": "https://api.githubcopilot.com/mcp/readonly",
+      "headers": {
+        "X-MCP-Readonly": "true"
+      },
+      "timeoutSeconds": 120
+    }
+  }
+}
