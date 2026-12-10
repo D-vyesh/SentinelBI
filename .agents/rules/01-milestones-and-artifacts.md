@@ -8,7 +8,7 @@ description: "Human-in-the-Loop milestone artifact gates: Implementation Plans, 
 Every SentinelBI milestone MUST produce verifiable Human-in-the-Loop (HITL) artifacts before moving to the next phase or merging worktrees:
 
 1. **Implementation Plan (before non-trivial edits)**:
-   - Use `.agents/skills/plan-milestone/SKILL.md` to document scope, schema/API discoveries (citing `postgres-readonly`, `azure-readonly`, `context7`, or `github-readonly`), worktree decomposition, verification criteria, and rollback steps.
+   - Use `.agents/skills/plan-milestone/SKILL.md` to document scope, schema/API discoveries (citing `postgres-sentinel-ro`, `azure-readonly`, `context7-docs`, or `github-readonly`), worktree decomposition, verification criteria, and rollback steps.
    - Request user review before modifying multi-file backend, SQL, or UI subsystems.
 2. **Code Diffs (at implementation completion)**:
    - Keep diffs scoped to the milestone, pass all `PostToolUse` formatters cleanly, and pass static/unit tests in an isolated worktree or sandbox before review.

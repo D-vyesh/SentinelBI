@@ -10,6 +10,6 @@ description: "OS-level Terminal Sandbox, credential hygiene, and PreToolUse safe
    - Never read, write, print, or commit `.env`, `*.pem`, `*.key`, `~/.ssh/*`, `~/.aws/*`, or `~/.git-credentials`.
    - Never embed passwords, tokens, or live connection strings in code, tests, `.agents/` files, or artifacts; reference `.env.example` placeholders (`CHANGE_ME`) only.
 3. **Read-Only External Boundaries**:
-   - External MCP connections (`postgres-readonly`, `azure-readonly`, `github-readonly`) are strictly read-only. Never attempt multi-statement SQL escapes (`COMMIT;`, `BEGIN READ WRITE`), DDL/DML mutations, or unapproved infrastructure changes.
+   - External MCP connections (`postgres-sentinel-ro`, `azure-readonly`, `github-readonly`) are strictly read-only. Never attempt multi-statement SQL escapes (`COMMIT;`, `BEGIN READ WRITE`), DDL/DML mutations, or unapproved infrastructure changes.
 4. **Hook Integrity**:
-   - Never modify `.agents/hooks.json` or `.agents/hooks/*` to silence a `PreToolUse` safety denial during normal feature work. If blocked, surface the exact `reason` to the user.
+   - Never modify `.agents/hooks.json` or `.agents/scripts/*` to silence a `PreToolUse` safety denial during normal feature work. If blocked, surface the exact `reason` to the user.

@@ -25,9 +25,9 @@ SentinelBI operates across the **Antigravity App** (Mission Control / Agent Mana
 ## 3. Lazy MCP & Read-Only External Context
 
 - **Keep `.agents/mcp_config.json` tools lazy-loaded**: Never enable `"eager": true` globally; inspect cached schemas on demand via `call_mcp_tool` to preserve context budget.
-- **PostgreSQL (`postgres-readonly`)**: Strictly read-only (`--access-mode=restricted`). Use bounded `LIMIT`s and `EXPLAIN` (without `ANALYZE` on expensive/untested plans) during exploration. Never run `INSERT`, `UPDATE`, `DELETE`, `DROP`, `TRUNCATE`, or `ALTER` against connected databases.
+- **PostgreSQL (`postgres-sentinel-ro`)**: Strictly read-only (`--access-mode=restricted`). Use bounded `LIMIT`s and `EXPLAIN` (without `ANALYZE` on expensive/untested plans) during exploration. Never run `INSERT`, `UPDATE`, `DELETE`, `DROP`, `TRUNCATE`, or `ALTER` against connected databases.
 - **Azure (`azure-readonly`)**: Strictly read-only (`--read-only`). Inspect subscriptions, resource groups, Key Vault metadata, Azure Database for PostgreSQL, Storage, and Monitor telemetry without mutating live infrastructure.
-- **Context7 (`context7`)**: Verify current, version-specific APIs and library signatures before implementing framework, ORM, SQL, or UI integrations.
+- **Context7 (`context7-docs`)**: Verify current, version-specific APIs and library signatures before implementing framework, ORM, SQL, or UI integrations.
 - **GitHub (`github-readonly`)**: Inspect issues, pull requests, diffs, and CI checks via read-only context before proposing repository changes.
 
 ## 4. Progressive Disclosure & Modular Control Plane

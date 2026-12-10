@@ -13,4 +13,4 @@ Verify every item below before approving a milestone for merge or release:
 - [ ] **Test Suite**: Unit and integration tests ran after the final edit and passed completely (zero skipped assertions).
 - [ ] **Eval/Load Log**: Reproducible NL-to-SQL / BI eval accuracy and load latency (`p50`/`p95`/`p99`, error rate) meet milestone thresholds.
 - [ ] **Browser QA Recording**: `browser` subagent verified UI flows with zero console/network errors and attached recording/screenshots.
-- [ ] **Sandbox & MCP Compliance**: All MCP tools operated strictly read-only (`postgres-readonly`, `azure-readonly`, `github-readonly`) and all commands respected `Proceed in Sandbox`.
+- [ ] **Sandbox & MCP Compliance**: All MCP tools operated strictly read-only (`postgres-sentinel-ro`, `azure-readonly`, `github-readonly`) and all commands respected `Proceed in Sandbox`.

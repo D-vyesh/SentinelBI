@@ -7,7 +7,7 @@ description: "Frontend UI standards, Context7 verification, accessibility, and m
 # Frontend & Browser QA Rules
 
 1. **Library Verification via Context7**:
-   - Before integrating charting, table, state, or UI component libraries, consult `context7` MCP for current version APIs so deprecated props or patterns are avoided.
+   - Before integrating charting, table, state, or UI component libraries, consult `context7-docs` MCP for current version APIs so deprecated props or patterns are avoided.
 2. **Reliability & Accessibility**:
    - Handle loading, empty, error, and large-dataset states explicitly in all BI visualizations and query results views.
    - Maintain keyboard navigation, semantic landmarks, accessible labels, and responsive desktop + mobile layouts.

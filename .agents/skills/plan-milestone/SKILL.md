@@ -14,9 +14,9 @@ Use this playbook to produce an **Implementation Plan** artifact for Human-in-th
 ## Steps
 
 1. **Gather Read-Only Context (Lazy MCPs)**:
-   - Inspect relevant database tables/views/indexes via `postgres-readonly` (`call_mcp_tool`).
+   - Inspect relevant database tables/views/indexes via `postgres-sentinel-ro` (`call_mcp_tool`).
    - Inspect target cloud topology or telemetry via `azure-readonly` if infrastructure is touched.
-   - Verify library/framework API signatures via `context7` before proposing code patterns.
+   - Verify library/framework API signatures via `context7-docs` before proposing code patterns.
    - Check open PRs, issues, or conventions via `github-readonly`.
 2. **Decompose Parallel Workstreams**:
    - Identify independent domains (SQL/backend, frontend UI, eval/load harness) that should run in isolated Git worktrees (`workspace: "branch"`) via `.agents/agents/*.md` or `/run-workflow`.

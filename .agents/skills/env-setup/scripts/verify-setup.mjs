@@ -202,9 +202,9 @@ if (!fs.existsSync(mcpPath)) {
     const mcp = JSON.parse(fs.readFileSync(mcpPath, "utf8"));
     const servers = mcp.mcpServers || {};
     const expected = [
-      "postgres-readonly",
+      "postgres-sentinel-ro",
       "azure-readonly",
-      "context7",
+      "context7-docs",
       "github-readonly",
     ];
     for (const name of expected) {
@@ -383,7 +383,7 @@ for (const [optTool, optArgs] of [
 if (process.env.DATABASE_URI) {
   pass("DATABASE_URI environment variable is set (value redacted)");
 } else {
-  warn("DATABASE_URI not set in host env (needed by postgres-readonly MCP)");
+  warn("DATABASE_URI not set in host env (needed by postgres-sentinel-ro MCP)");
 }
 
 const gitHead = spawnSync("git", ["rev-parse", "--verify", "HEAD"], {

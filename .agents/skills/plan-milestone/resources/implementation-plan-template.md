@@ -5,9 +5,9 @@
 - **Out of Scope**: <Explicit boundaries>
 
 ## 2. Read-Only MCP Discovery Evidence
-- **PostgreSQL (`postgres-readonly`)**: <Tables, schemas, row counts, constraints inspected>
+- **PostgreSQL (`postgres-sentinel-ro`)**: <Tables, schemas, row counts, constraints inspected>
 - **Azure (`azure-readonly`)**: <Subscriptions/resources/monitoring context inspected>
-- **Context7 (`context7`)**: <Library versions and APIs verified>
+- **Context7 (`context7-docs`)**: <Library versions and APIs verified>
 - **GitHub (`github-readonly`)**: <Related issues, PRs, or branch context>
 
 ## 3. Proposed Architecture & File Changes

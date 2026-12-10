@@ -1,27 +1,29 @@
 {
-  "sentinelbi-safety-gate": {
+  "sentinelbi-safety-guard": {
+    "enabled": true,
     "PreToolUse": [
       {
         "matcher": "*",
         "hooks": [
           {
             "type": "command",
-            "command": "node ./hooks/pre-tool-safety.mjs",
+            "command": "python -X utf8 ./scripts/pre_tool_guard.py",
             "timeout": 10
           }
         ]
       }
     ]
   },
-  "sentinelbi-auto-formatter": {
+  "sentinelbi-auto-lint": {
+    "enabled": true,
     "PostToolUse": [
       {
-        "matcher": "write_file|edit_file",
+        "matcher": "write_file|edit_file|write_to_file|.*edit.*|.*replace.*",
         "hooks": [
           {
             "type": "command",
-            "command": "node ./hooks/post-tool-format.mjs",
-            "timeout": 15
+            "command": "python -X utf8 ./scripts/post_edit_lint.py",
+            "timeout": 20
           }
         ]
       }

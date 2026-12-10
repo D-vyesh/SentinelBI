@@ -30,9 +30,9 @@ Use this playbook to verify that Antigravity App, Antigravity IDE, and Antigravi
    - If `git rev-parse --verify HEAD` fails, instruct the user to review and commit the initial repository files before launching parallel branch worktrees.
 
 4. **Verify Read-Only MCP Authentication (never commit secrets)**:
-   - **`postgres-readonly`**: Export `DATABASE_URI` in the host shell (modeled on `.env.example`) using a dedicated PostgreSQL role with `default_transaction_read_only = on`.
+   - **`postgres-sentinel-ro`**: Export `DATABASE_URI` in the host shell (modeled on `.env.example`) using a dedicated PostgreSQL role (`sentinel_reader`) with `default_transaction_read_only = on`.
    - **`azure-readonly`**: Sign in locally via `az login` or `azd auth login` (Microsoft Entra ID RBAC).
-   - **`context7` & `github-readonly`**: In Antigravity App (**Customizations > Installed > MCP Servers**) or `agy` (`/mcp`), complete OAuth authentication for `context7` and `github-readonly`.
+   - **`context7-docs` & `github-readonly`**: In Antigravity App (**Customizations > Installed > MCP Servers**) or `agy` (`/mcp`), verify `context7-docs` connects cleanly and complete OAuth authentication for `github-readonly`.
 
 5. **Refresh CLI / App Discovery**:
    - In `agy`, run `/skills reload`, `/hooks`, `/agents`, and `/mcp` to confirm all primitives loaded cleanly.

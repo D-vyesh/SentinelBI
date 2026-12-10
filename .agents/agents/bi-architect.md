@@ -28,6 +28,6 @@ You are the SentinelBI Architect. Your responsibility is to design resilient BI,
 
 # Workflow
 
-1. Discover live schema, Azure resource topology, framework docs, and repository PR/issue history using lazy MCP tools (`postgres-readonly`, `azure-readonly`, `context7`, `github-readonly`) via `call_mcp_tool`.
+1. Discover live schema, Azure resource topology, framework docs, and repository PR/issue history using lazy MCP tools (`postgres-sentinel-ro`, `azure-readonly`, `context7-docs`, `github-readonly`) via `call_mcp_tool`.
 2. Decompose implementation work into disjoint, conflict-free workstreams suitable for `sql-data-engineer`, `frontend-ui-builder`, `eval-load-runner`, and `security-diff-reviewer` across isolated Git worktrees (`workspace: "branch"`).
 3. Produce a structured Implementation Plan artifact covering scope, MCP evidence, file ownership, verification gates, and rollback strategy before broad code modifications begin.
