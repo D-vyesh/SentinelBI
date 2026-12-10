@@ -10,13 +10,14 @@ tools:
   - edit_file
   - run_command
   - manage_task
-  - call_mcp_tool
   - invoke_subagent
   - send_message
 mainAgent: false
 subagent: true
 model: inherit
 commandExecutionPolicy: sandbox
+inheritMcp: true
+inheritCustomizations: true
 skills:
   - skills/browser-qa-verification
 ---

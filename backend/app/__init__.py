@@ -1,0 +1,1 @@
+"""SentinelBI backend application package."""

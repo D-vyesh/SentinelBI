@@ -1,0 +1,72 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sentinelbi-backend"
+version = "0.1.0"
+description = "SentinelBI governed conversational BI and FinOps analytics backend."
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.135.0",
+  "uvicorn[standard]>=0.34.0",
+  "pydantic-settings>=2.7.0",
+  "sqlalchemy[asyncio]>=2.0.36",
+  "asyncpg>=0.30.0",
+  "psycopg[binary,pool]>=3.2.0",
+  "alembic>=1.14.0",
+  "pgvector>=0.3.6",
+  "sqlglot[c]>=30.0.0",
+  "langgraph>=0.3.0",
+  "langgraph-checkpoint-postgres>=2.0.0",
+  "langchain-openai>=0.3.0",
+  "azure-ai-projects>=2.0.0",
+  "azure-identity>=1.19.0",
+  "azure-monitor-opentelemetry>=1.8.8",
+  "redisvl>=0.5.0",
+  "duckdb>=2.0.0",
+  "pyiceberg[sql-sqlite,pyarrow]>=0.9.0",
+  "numpy>=2.1.0",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3.0",
+  "pytest-asyncio>=0.25.0",
+  "httpx>=0.28.0",
+  "ruff>=0.9.0",
+  "mypy>=1.14.0",
+  "locust>=2.32.0",
+  "azure-ai-evaluation>=1.3.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["."]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "S"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+# Azure Monitor OpenTelemetry must configure before importing FastAPI.
+"app/main.py" = ["E402"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["azure.monitor.opentelemetry.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

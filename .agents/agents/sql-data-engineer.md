@@ -9,14 +9,13 @@ tools:
   - write_file
   - edit_file
   - run_command
-  - call_mcp_tool
-  - list_resources
-  - read_resource
   - send_message
 mainAgent: false
 subagent: true
 model: inherit
 commandExecutionPolicy: sandbox
+inheritMcp: true
+inheritCustomizations: true
 skills:
   - skills/postgres-bi-exploration
   - skills/seed-retail-warehouse

@@ -7,12 +7,13 @@ description: >-
 tools:
   - read_file
   - run_command
-  - call_mcp_tool
   - send_message
 mainAgent: false
 subagent: true
 model: pro
 commandExecutionPolicy: sandbox
+inheritMcp: true
+inheritCustomizations: true
 ---
 
 # System Prompt

@@ -8,15 +8,14 @@ tools:
   - read_file
   - write_file
   - run_command
-  - call_mcp_tool
-  - list_resources
-  - read_resource
   - send_message
   - run_workflow
 mainAgent: true
 subagent: true
 model: pro
 commandExecutionPolicy: sandbox
+inheritMcp: true
+inheritCustomizations: true
 skills:
   - skills/plan-milestone
   - skills/parallel-worktree-delivery

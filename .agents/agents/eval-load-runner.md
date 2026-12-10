@@ -8,12 +8,13 @@ tools:
   - write_file
   - run_command
   - manage_task
-  - call_mcp_tool
   - send_message
 mainAgent: false
 subagent: true
 model: flash
 commandExecutionPolicy: sandbox
+inheritMcp: true
+inheritCustomizations: true
 skills:
   - skills/eval-and-load-harness
   - skills/run-nl2sql-eval
