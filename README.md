@@ -16,13 +16,29 @@
 [![Azure WAF](https://img.shields.io/badge/Architecture-Azure%20WAF%20Aligned-0078D4?logo=microsoftazure&logoColor=white)](./AGENTS.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-[Architecture](#end-to-end-architecture) · [2026 Tech Stack](#authoritative-late-2026-technology-stack) · [Core Subsystems](#deep-technical-architecture) · [Roadmap Status](#implementation-status-matrix) · [Quick Start](#quick-start) · [Verification](#verification-and-testing) · [Control Plane](#antigravity-control-plane) · [License](#license)
+[Project Description](#project-description) · [Architecture](#end-to-end-architecture) · [2026 Tech Stack](#authoritative-late-2026-technology-stack) · [Core Subsystems](#deep-technical-architecture) · [Roadmap Status](#implementation-status-matrix) · [Quick Start](#quick-start) · [Verification](#verification-and-testing) · [Control Plane](#antigravity-control-plane) · [License](#license)
 
 </div>
 
 ---
 
-## Executive Overview
+## Project Description
+
+**SentinelBI** is an enterprise-grade, AI-native conversational Business Intelligence (BI) and FinOps analytics platform built to turn natural-language questions into **governed, cost-optimized, and cryptographically verifiable insights**—aligned with every pillar of the Azure Well-Architected Framework (WAF).
+
+Rather than trusting an LLM with direct database access, SentinelBI isolates probabilistic reasoning behind deterministic engineering boundaries. When an executive, analyst, or regional manager asks a question in the React 19 cockpit, SentinelBI compiles the request against canonical semantic definitions, verifies every SQL AST node through a fail-closed `sqlglot[c]` firewall, rewrites non-SARGable filters via pre-execution PostgreSQL `EXPLAIN (FORMAT JSON)` plans to prune partitions before a single row is scanned, and executes strictly inside transaction-scoped `FORCE ROW LEVEL SECURITY` sessions—streaming live reasoning milestones, interactive Apache ECharts visualizations, SQL cost-savings diffs, and a keyed HMAC-SHA256 audit receipt back over native FastAPI Server-Sent Events (SSE).
+
+| Pillar | What SentinelBI Delivers |
+| :--- | :--- |
+| **Governed Analytics** | Canonical business metrics and fan-out-safe joins instead of silent KPI drift across ad-hoc LLM queries |
+| **Zero-Trust Isolation** | Fail-closed PostgreSQL 18 `FORCE RLS`, least-privilege `sentinel_reader` sessions, PII column guards, and 4-`Tag` RBAC Redis caching |
+| **FinOps Cost Control** | Automated SARGable partition pruning across 24 monthly partitions, `SELECT *` elimination, and proactive Z-score anomaly detection |
+| **Cryptographic Auditability** | Append-only, tamper-evident `audit.query_ledger` protected by `ENABLE ALWAYS` row/statement triggers and advisory-locked HMAC chains |
+| **Zero-JVM Lakehouse** | Deterministic PyIceberg snapshots paired with DuckDB 2.0 `iceberg_scan` parity for local or S3-compatible REST lakehouse analytics |
+
+---
+
+## Why SentinelBI? — Solving Production AI-BI Failure Modes
 
 Enterprise natural-language BI prototypes frequently fail production security and FinOps reviews for five predictable reasons: **metric drift** across ad-hoc SQL queries, **cross-tenant semantic cache leaks**, **full-table partition scans** from non-SARGable LLM date filters, **mutable audit logs** vulnerable to tampering, and **prompt-only guardrails** that collapse under SQL injection or pooled connection reuse.
 
