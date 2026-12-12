@@ -36,3 +36,6 @@ Use this playbook to verify that Antigravity App, Antigravity IDE, and Antigravi
 
 5. **Refresh CLI / App Discovery**:
    - In `agy`, run `/skills reload`, `/hooks`, `/agents`, and `/mcp` to confirm all primitives loaded cleanly.
+6. **Subagent & Browser QA Prerequisites**:
+   - **Custom Subagents (`.agents/agents/*.md`)**: Enable MCP access via `inheritMcp: true` in frontmatter—NEVER list `call_mcp_tool`, `list_resources`, or `read_resource` under `tools:` (executor construction rejects them).
+   - **Browser Subagent QA**: Before running UI verification (`browser-qa-verification`), ensure Google Chrome has remote debugging enabled at `chrome://inspect/#remote-debugging` (so `DevToolsActivePort` exists).

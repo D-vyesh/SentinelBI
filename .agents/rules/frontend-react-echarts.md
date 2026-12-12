@@ -14,5 +14,6 @@ description: "React 19 strict TypeScript, fetch-based SSE streaming via eventsou
    - Do not install unmaintained legacy React chart wrappers.
 3. **Type Safety**:
    - Keep `strict: true` in `tsconfig.json`. Define discriminated union TypeScript interfaces matching every backend SSE event (`stage_update`, `sql_diff`, `data_rows`, `chart_spec`, `token`, `audit_receipt`, `error`, `done`).
+   - With project-referenced `tsconfig.json` (`"files": []`), NEVER use bare `tsc --noEmit` (it checks 0 files); configure `npm run typecheck` as `tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json` and retain `src/vite-env.d.ts` (`/// <reference types="vite/client" />`) for asset/CSS imports.
 4. **UX Transparency**:
    - Every AI answer card MUST show collapsible inspectable tabs: Visualization/Table, Verified SQL & FinOps Savings Diff, Reasoning Trace, and Cryptographic Audit Hash Receipt.

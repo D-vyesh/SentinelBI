@@ -19,3 +19,7 @@ description: "FastAPI 0.135+ async patterns, LangGraph checkpointing, Azure Moni
    - For Intent Classification, NL2SQL Plan, and `ChartSpec` generation, always use `.with_structured_output(PydanticModel, method="json_schema", strict=True)` and define closed-key Pydantic schemas (no open `dict[str, Any]` fields in strict JSON schema mode).
 5. **Error Hygiene**:
    - Never leak raw PostgreSQL exceptions, stack traces, or internal connection strings in HTTP 4xx/5xx responses. Correlate every error with an `x-request-id` / OTel trace ID.
+6. **Settings, URL Safety & Tooling Hygiene**:
+   - Anchor `SettingsConfigDict(env_file=...)` to the repository root via `Path(__file__).resolve().parents[3] / ".env"` (never relative `"../.env"`), and support env-var aliases via `AliasChoices` (e.g., `DATABASE_URL_SYNC_COMPATIBLE` / `DATABASE_URL_SYNC_COMPAT`, `GEMINI_API_KEY` / `GOOGLE_API_KEY`).
+   - Construct dynamic database URLs with `sqlalchemy.engine.URL.create(...)` (never raw f-strings), and fail closed via a `@model_validator` outside `development` if DB passwords equal `"CHANGE_ME"` or `len(AUDIT_HMAC_SECRET) < 32`.
+   - Keep `src = ["."]` in `backend/pyproject.toml` `[tool.ruff]` so root-CWD `PostToolUse` hooks resolve local `app.*` imports accurately.
