@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from typing import Any
@@ -53,6 +54,8 @@ DEFAULT_MIN_BASELINE_OBS = 5
 _STDDEV_FLOOR = 1e-4
 _MAX_ABS_Z_SCORE = 9999.999
 _MAX_LLM_ENRICHED_ALERTS = 20
+_MAX_RAW_ANOMALY_POINTS = 5000
+_MAX_PERSISTED_ALERTS = 200
 
 METRIC_GROSS_MARGIN_PCT = "gross_margin_pct"
 METRIC_STOCKOUT_RATE_PCT = "stockout_rate_pct"
@@ -210,6 +213,7 @@ SALES_ANOMALY_SQL = text(
     WHERE z_score IS NOT NULL
       AND ABS(z_score) >= CAST(:z_threshold AS DOUBLE PRECISION)
     ORDER BY region_code ASC, category ASC, metric_name ASC, obs_date ASC
+    LIMIT CAST(:max_raw_points AS BIGINT)
     """
 )
 
@@ -282,6 +286,7 @@ INVENTORY_ANOMALY_SQL = text(
     WHERE z_score IS NOT NULL
       AND ABS(z_score) >= CAST(:z_threshold AS DOUBLE PRECISION)
     ORDER BY region_code ASC, category ASC, metric_name ASC, obs_date ASC
+    LIMIT CAST(:max_raw_points AS BIGINT)
     """
 )
 
@@ -588,8 +593,8 @@ class AnomalyWorker:
     ) -> None:
         if window_days < 2:
             raise ValueError("window_days must be at least 2")
-        if z_threshold <= 0.0:
-            raise ValueError("z_threshold must be positive")
+        if not math.isfinite(z_threshold) or z_threshold <= 0.0:
+            raise ValueError("z_threshold must be a finite positive number")
         if min_baseline_obs < 2:
             raise ValueError("min_baseline_obs must be at least 2")
         self._window_days = window_days
@@ -700,6 +705,9 @@ class AnomalyWorker:
                 )
             )
 
+        if len(alerts) > _MAX_PERSISTED_ALERTS:
+            alerts = alerts[:_MAX_PERSISTED_ALERTS]
+
         if generate_narratives and alerts and self._llm_client is not None:
             semaphore = asyncio.Semaphore(4)
             target_count = min(len(alerts), _MAX_LLM_ENRICHED_ALERTS)
@@ -725,8 +733,8 @@ class AnomalyWorker:
         eff_threshold = self._z_threshold if z_threshold is None else z_threshold
         if eff_window < 2:
             raise ValueError("window_days must be at least 2")
-        if eff_threshold <= 0.0:
-            raise ValueError("z_threshold must be positive")
+        if not math.isfinite(eff_threshold) or eff_threshold <= 0.0:
+            raise ValueError("z_threshold must be a finite positive number")
 
         normalized = normalize_allowed_regions(user.allowed_regions)
         if not normalized:
@@ -737,6 +745,7 @@ class AnomalyWorker:
             "min_baseline_obs": self._min_baseline_obs,
             "min_stddev": _STDDEV_FLOOR,
             "z_threshold": eff_threshold,
+            "max_raw_points": _MAX_RAW_ANOMALY_POINTS,
         }
 
         async def _run_queries(conn: AsyncConnection) -> list[RawAnomalyPoint]:

@@ -215,6 +215,7 @@ def _execute_sql_in_duckdb(
             .replace("CAST(:min_baseline_obs AS BIGINT)", str(min_baseline_obs))
             .replace("CAST(:min_stddev AS DOUBLE PRECISION)", str(min_stddev))
             .replace("CAST(:z_threshold AS DOUBLE PRECISION)", str(z_threshold))
+            .replace("CAST(:max_raw_points AS BIGINT)", "5000")
         )
 
     rows: list[dict[str, Any]] = []
@@ -778,6 +779,20 @@ async def test_anomalies_api_endpoints_rls_auth_validation_and_503(
             {"APAC", "EMEA", "NA"}
         )
 
+        # Read-only auditor MUST be blocked (HTTP 403) from persisting alerts (default or explicit)
+        auditor_default_scan = await client.post(
+            "/api/v1/anomalies/scan",
+            headers={"x-sentinel-persona": "Auditor_RO"},
+        )
+        assert auditor_default_scan.status_code == 403
+
+        auditor_persist_scan = await client.post(
+            "/api/v1/anomalies/scan",
+            json={"z_threshold": 3.0, "window_days": 30, "persist": True},
+            headers={"x-sentinel-persona": "Auditor_RO"},
+        )
+        assert auditor_persist_scan.status_code == 403
+
         # Extra body fields fail closed with 422
         bad_scan = await client.post(
             "/api/v1/anomalies/scan",
@@ -815,6 +830,13 @@ async def test_anomalies_api_endpoints_rls_auth_validation_and_503(
                 headers={"Authorization": f"Bearer {auditor_tok}"},
             )
         ).status_code == 200
+        assert (
+            await client.post(
+                "/api/v1/anomalies/scan",
+                json={"persist": True},
+                headers={"Authorization": f"Bearer {auditor_tok}"},
+            )
+        ).status_code == 403
 
     # 5. DB errors sanitize to HTTP 503 without leaking secrets
     monkeypatch.setattr("app.governance.auth.get_settings", lambda: Settings())
@@ -838,3 +860,71 @@ async def test_anomalies_api_endpoints_rls_auth_validation_and_503(
         assert r_scan_err.status_code == 503
         assert "top_secret_pw" not in r_scan_err.text
         assert "postgresql://" not in r_scan_err.text
+
+
+def test_worker_rejects_non_finite_z_threshold() -> None:
+    """Verify NaN and Infinity z_threshold values fail closed with ValueError."""
+    for bad_val in (float("nan"), float("inf"), float("-inf"), 0.0, -3.0):
+        with pytest.raises(ValueError, match="z_threshold"):
+            AnomalyWorker(z_threshold=bad_val)
+
+
+async def test_worker_persist_cleans_up_duplicate_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify persist_alerts deletes extra duplicate alert_ids when UPDATE returns >1 row."""
+    deleted_ids: list[int] = []
+
+    class _DupFakeConn:
+        async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+            sql_str = str(stmt)
+            res = MagicMock()
+            if "UPDATE anomaly_alerts" in sql_str:
+                res.mappings.return_value.all.return_value = [
+                    {
+                        "alert_id": 10,
+                        "detected_at": datetime(2026, 11, 2, 12, 0, tzinfo=UTC),
+                        "status": "OPEN",
+                    },
+                    {
+                        "alert_id": 11,
+                        "detected_at": datetime(2026, 11, 2, 12, 0, tzinfo=UTC),
+                        "status": "OPEN",
+                    },
+                ]
+                return res
+            if "DELETE FROM anomaly_alerts" in sql_str:
+                deleted_ids.extend(int(i) for i in params["extra_ids"])
+                return res
+            raise AssertionError(f"Unexpected SQL: {sql_str}")
+
+    async def _fake_rls(
+        _engine: AsyncEngine,
+        _allowed_regions: str,
+        fn: Callable[[AsyncConnection], Awaitable[Any]],
+    ) -> Any:
+        return await fn(_DupFakeConn())  # type: ignore[arg-type]
+
+    monkeypatch.setattr("app.finops.anomaly_worker.run_in_rls_transaction", _fake_rls)
+
+    worker = AnomalyWorker()
+    apac_user = resolve_persona("APAC_Manager")
+    alert = AnomalyAlertItem(
+        alert_id=-1,
+        detected_at="2026-11-02T12:00:00+00:00",
+        anomaly_date="2026-11-01",
+        region_code="APAC",
+        metric_name=METRIC_GROSS_MARGIN_PCT,
+        dimension_label="APAC / Electronics",
+        observed_value=14.78,
+        baseline_mean=46.24,
+        baseline_stddev=0.95,
+        z_score=-33.07,
+        severity="CRITICAL",
+        summary="Duplicate cleanup check",
+        status="OPEN",
+    )
+    persisted = await worker.persist_alerts(MagicMock(), apac_user, [alert])
+    assert len(persisted) == 1
+    assert persisted[0].alert_id == 10
+    assert deleted_ids == [11]

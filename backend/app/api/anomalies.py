@@ -217,13 +217,24 @@ async def scan_anomalies(
 ) -> AnomalyScanResponse:
     """Run rolling Z-score detection across authorized regions and optionally persist alerts."""
     scan_req = body if body is not None else AnomalyScanRequest()
-    reader_engine, reader_owned = _get_or_create_reader_engine(request)
+    if scan_req.persist and user.role == "auditor":
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Read-only auditor role cannot persist anomaly alerts. "
+                "Pass persist=false for a read-only preview scan."
+            ),
+        )
+
+    reader_engine: AsyncEngine | None = None
+    reader_owned = False
     app_engine: AsyncEngine | None = None
     app_owned = False
-    if scan_req.persist:
-        app_engine, app_owned = _get_or_create_app_engine(request)
 
     try:
+        reader_engine, reader_owned = _get_or_create_reader_engine(request)
+        if scan_req.persist:
+            app_engine, app_owned = _get_or_create_app_engine(request)
         llm_client = _resolve_optional_llm(
             request, generate_narratives=scan_req.generate_narratives
         )
@@ -252,7 +263,7 @@ async def scan_anomalies(
             detail="Anomaly detection service is temporarily unavailable.",
         ) from None
     finally:
-        if reader_owned:
+        if reader_owned and reader_engine is not None:
             await reader_engine.dispose()
         if app_owned and app_engine is not None:
             await app_engine.dispose()

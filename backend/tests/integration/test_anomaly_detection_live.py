@@ -32,18 +32,19 @@ async def test_live_warehouse_anomaly_scan_persistence_and_rls_isolation() -> No
 
     pre_existing_ids: list[int] = []
     try:
-        async with admin_engine.connect() as conn:
-            async with conn.begin():
-                await conn.execute(
-                    text("SELECT set_config('app.allowed_regions', 'APAC,EMEA,NA,LATAM', true)")
-                )
-                sales_count = int((await conn.scalar(text("SELECT COUNT(*) FROM fact_sales"))) or 0)
-                if sales_count < 500_000:
-                    pytest.skip("Seeded fact_sales warehouse is not populated in this environment.")
-                pre_rows = await conn.scalars(
-                    text("SELECT alert_id FROM anomaly_alerts ORDER BY alert_id ASC")
-                )
-                pre_existing_ids = [int(aid) for aid in pre_rows.all()]
+
+        async def _check_preexisting(conn: AsyncConnection) -> tuple[int, list[int]]:
+            sales_count = int((await conn.scalar(text("SELECT COUNT(*) FROM fact_sales"))) or 0)
+            pre_rows = await conn.scalars(
+                text("SELECT alert_id FROM anomaly_alerts ORDER BY alert_id ASC")
+            )
+            return sales_count, [int(aid) for aid in pre_rows.all()]
+
+        sales_count, pre_existing_ids = await run_in_rls_transaction(
+            admin_engine, "APAC,EMEA,NA,LATAM", _check_preexisting
+        )
+        if sales_count < 500_000:
+            pytest.skip("Seeded fact_sales warehouse is not populated in this environment.")
     except (OSError, SQLAlchemyError) as exc:
         await admin_engine.dispose()
         pytest.skip(
@@ -168,21 +169,20 @@ async def test_live_warehouse_anomaly_scan_persistence_and_rls_isolation() -> No
     finally:
         # Restore exact pre-test rows in anomaly_alerts so seed-count integration tests stay green
         try:
-            async with admin_engine.connect() as conn:
-                async with conn.begin():
+
+            async def _restore_alerts(conn: AsyncConnection) -> None:
+                if pre_existing_ids:
                     await conn.execute(
-                        text("SELECT set_config('app.allowed_regions', 'APAC,EMEA,NA,LATAM', true)")
+                        text(
+                            "DELETE FROM anomaly_alerts "
+                            "WHERE NOT (alert_id = ANY(CAST(:pre_ids AS BIGINT[])))"
+                        ),
+                        {"pre_ids": pre_existing_ids},
                     )
-                    if pre_existing_ids:
-                        await conn.execute(
-                            text(
-                                "DELETE FROM anomaly_alerts "
-                                "WHERE NOT (alert_id = ANY(CAST(:pre_ids AS BIGINT[])))"
-                            ),
-                            {"pre_ids": pre_existing_ids},
-                        )
-                    else:
-                        await conn.execute(text("DELETE FROM anomaly_alerts"))
+                else:
+                    await conn.execute(text("DELETE FROM anomaly_alerts"))
+
+            await run_in_rls_transaction(admin_engine, "APAC,EMEA,NA,LATAM", _restore_alerts)
         finally:
             await reader_engine.dispose()
             await app_engine.dispose()
