@@ -106,8 +106,9 @@ export function CopilotWorkspace(): React.ReactElement {
     if (!pendingInvestigation) return;
     const promptToRun = pendingInvestigation.prompt;
     consumePendingInvestigation();
+    setDraftPrompt("");
     void submitPrompt(promptToRun);
-  }, [consumePendingInvestigation, pendingInvestigation, submitPrompt]);
+  }, [consumePendingInvestigation, pendingInvestigation, setDraftPrompt, submitPrompt]);
 
   useEffect(() => {
     return () => {
@@ -129,7 +130,7 @@ export function CopilotWorkspace(): React.ReactElement {
 
   function handleQuickPrompt(prompt: string): void {
     if (activeTurn) return;
-    setDraftPrompt(prompt);
+    setDraftPrompt("");
     void submitPrompt(prompt);
   }
 

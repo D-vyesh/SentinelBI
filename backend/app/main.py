@@ -16,7 +16,7 @@ Responsibilities:
       stack-trace leakage).
     - Exposes `/health` liveness checks and mounts domain API routers (`/api/v1/chat/stream`,
       `/api/v1/audit/ledger`, `/api/v1/audit/verify`, `/api/v1/lakehouse/snapshots`,
-      `/api/v1/semantic/*`).
+      `/api/v1/semantic/*`, `/api/v1/anomalies`, `/api/v1/anomalies/scan`).
 
 Dependencies:
     - `app.core.config.get_settings`, `app.api.*`, `app.agents.*`, `app.cache.*`,

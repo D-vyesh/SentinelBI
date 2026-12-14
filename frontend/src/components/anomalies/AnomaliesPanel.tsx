@@ -3,7 +3,7 @@
  *   Proactive Anomalies Panel displaying RLS-scoped statistical Z-Score alerts,
  *   live 30-day Z-Score scan trigger, and one-click Copilot root-cause drilldown.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -80,6 +80,12 @@ export function AnomaliesPanel(): React.ReactElement {
       }
     },
   });
+
+  const resetScanMutation = scanMutation.reset;
+  useEffect(() => {
+    setLastScanResult(null);
+    resetScanMutation();
+  }, [activePersona, resetScanMutation]);
 
   const allItems: AnomalyAlertItem[] = anomaliesQuery.data?.items ?? [];
   const filteredItems =

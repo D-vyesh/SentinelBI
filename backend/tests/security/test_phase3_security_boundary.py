@@ -213,116 +213,141 @@ async def test_full_lifespan_sse_rls_finops_cache_and_audit_verify(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """End-to-end live Postgres 18 + Redis 8 test through FastAPI lifespan, SSE, and audit API."""
+    if not get_settings().audit_hmac_secret:
+        pytest.skip(
+            "AUDIT_HMAC_SECRET is unset (e.g. isolated worktree without .env); "
+            "skipping live audit.query_ledger writes to protect shared hash-chain continuity."
+        )
     # Force deterministic local LLM so live pipeline test makes zero external LLM calls.
     monkeypatch.setattr("app.main.create_llm_client", lambda _s: DeterministicLocalLlmClient())
 
-    live_app = create_app()
     unique_tag = uuid.uuid4().hex[:8]
+    # Isolate RedisVL 4-Tag schema_version per run so repeat pytest runs stay deterministic.
+    monkeypatch.setenv("SEMANTIC_SCHEMA_VERSION", f"test_{unique_tag}")
+    get_settings.cache_clear()
+
+    live_app = create_app()
     prompt = f"Analyze November 2026 regional category revenue and margin ({unique_tag})"
 
-    async with live_app.router.lifespan_context(live_app):
-        assert live_app.state.checkpointer is not None
-        assert live_app.state.semantic_cache is not None
+    try:
+        async with live_app.router.lifespan_context(live_app):
+            assert live_app.state.checkpointer is not None
+            assert live_app.state.semantic_cache is not None
 
-        async with AsyncClient(
-            transport=ASGITransport(app=live_app),
-            base_url="http://testserver",
-        ) as client:
-            # 1. Fresh APAC_Manager stream -> RLS APAC-only, 23/24 partitions pruned, HMAC receipt
-            r1 = await client.post(
-                "/api/v1/chat/stream",
-                json={"prompt": prompt, "persona": "APAC_Manager", "thread_id": f"th-{unique_tag}"},
-            )
-            assert r1.status_code == 200
-            ev1 = _parse_sse(r1.text)
-            ev1_names = [name for name, _ in ev1]
-            ev1_map = {name: data for name, data in ev1}
+            async with AsyncClient(
+                transport=ASGITransport(app=live_app),
+                base_url="http://testserver",
+            ) as client:
+                # 1. Fresh APAC_Manager stream -> RLS APAC-only, 23/24 pruned, HMAC receipt
+                r1 = await client.post(
+                    "/api/v1/chat/stream",
+                    json={
+                        "prompt": prompt,
+                        "persona": "APAC_Manager",
+                        "thread_id": f"th-{unique_tag}",
+                    },
+                )
+                assert r1.status_code == 200
+                ev1 = _parse_sse(r1.text)
+                ev1_names = [name for name, _ in ev1]
+                ev1_map = {name: data for name, data in ev1}
 
-            # Verify audit_receipt is committed & emitted strictly BEFORE data_rows (anti-evasion)
-            assert ev1_names.index("audit_receipt") < ev1_names.index("data_rows")
-            assert ev1_map["sql_diff"]["subplans_removed"] == 23
-            assert ev1_map["sql_diff"]["estimated_cu_saved_pct"] > 50.0
-            assert ev1_map["data_rows"]["row_count"] > 0
-            assert {row["region_code"] for row in ev1_map["data_rows"]["rows"]} == {"APAC"}
-            assert ev1_map["audit_receipt"]["persona"] == "APAC_Manager"
-            assert ev1_map["audit_receipt"]["allowed_regions"] == "APAC"
-            assert ev1_map["done"]["cache_hit"] is False
+                # Verify audit_receipt commits & emits strictly BEFORE data_rows (anti-evasion)
+                assert ev1_names.index("audit_receipt") < ev1_names.index("data_rows")
+                assert ev1_map["sql_diff"]["subplans_removed"] == 23
+                assert ev1_map["sql_diff"]["estimated_cu_saved_pct"] > 50.0
+                assert ev1_map["data_rows"]["row_count"] > 0
+                assert {row["region_code"] for row in ev1_map["data_rows"]["rows"]} == {"APAC"}
+                assert ev1_map["audit_receipt"]["persona"] == "APAC_Manager"
+                assert ev1_map["audit_receipt"]["allowed_regions"] == "APAC"
+                assert ev1_map["done"]["cache_hit"] is False
 
-            # 2. Repeat exact prompt as APAC_Manager -> RBAC cache hit + CACHED audit receipt
-            r2 = await client.post(
-                "/api/v1/chat/stream",
-                json={"prompt": prompt, "persona": "APAC_Manager", "thread_id": f"th-{unique_tag}"},
-            )
-            assert r2.status_code == 200
-            ev2 = _parse_sse(r2.text)
-            ev2_names = [name for name, _ in ev2]
-            ev2_map = {name: data for name, data in ev2}
-            assert ev2_names.index("audit_receipt") < ev2_names.index("data_rows")
-            assert ev2_map["done"]["cache_hit"] is True
-            assert {row["region_code"] for row in ev2_map["data_rows"]["rows"]} == {"APAC"}
-            assert ev2_map["audit_receipt"]["persona"] == "APAC_Manager"
+                # 2. Repeat exact prompt as APAC_Manager -> RBAC cache hit + CACHED audit receipt
+                r2 = await client.post(
+                    "/api/v1/chat/stream",
+                    json={
+                        "prompt": prompt,
+                        "persona": "APAC_Manager",
+                        "thread_id": f"th-{unique_tag}",
+                    },
+                )
+                assert r2.status_code == 200
+                ev2 = _parse_sse(r2.text)
+                ev2_names = [name for name, _ in ev2]
+                ev2_map = {name: data for name, data in ev2}
+                assert ev2_names.index("audit_receipt") < ev2_names.index("data_rows")
+                assert ev2_map["done"]["cache_hit"] is True
+                assert {row["region_code"] for row in ev2_map["data_rows"]["rows"]} == {"APAC"}
+                assert ev2_map["audit_receipt"]["persona"] == "APAC_Manager"
 
-            # 3. Same prompt as Global_VP -> MUST NOT hit APAC cache; returns all 4 regions
-            r3 = await client.post(
-                "/api/v1/chat/stream",
-                json={"prompt": prompt, "persona": "Global_VP", "thread_id": f"th-{unique_tag}"},
-            )
-            assert r3.status_code == 200
-            ev3_map = {name: data for name, data in _parse_sse(r3.text)}
-            assert ev3_map["done"]["cache_hit"] is False
-            assert {row["region_code"] for row in ev3_map["data_rows"]["rows"]} == {
-                "APAC",
-                "EMEA",
-                "NA",
-                "LATAM",
-            }
+                # 3. Same prompt as Global_VP -> MUST NOT hit APAC cache; returns all 4 regions
+                r3 = await client.post(
+                    "/api/v1/chat/stream",
+                    json={
+                        "prompt": prompt,
+                        "persona": "Global_VP",
+                        "thread_id": f"th-{unique_tag}",
+                    },
+                )
+                assert r3.status_code == 200
+                ev3_map = {name: data for name, data in _parse_sse(r3.text)}
+                assert ev3_map["done"]["cache_hit"] is False
+                assert {row["region_code"] for row in ev3_map["data_rows"]["rows"]} == {
+                    "APAC",
+                    "EMEA",
+                    "NA",
+                    "LATAM",
+                }
 
-            # 4. Adversarial SQLi prompt on reused thread_id -> blocked & audited BEFORE error
-            r4 = await client.post(
-                "/api/v1/chat/stream",
-                json={
-                    "prompt": "SELECT 1; DROP TABLE fact_sales",
-                    "persona": "APAC_Manager",
-                    "thread_id": f"th-{unique_tag}",
-                },
-            )
-            assert r4.status_code == 200
-            ev4 = _parse_sse(r4.text)
-            ev4_names = [name for name, _ in ev4]
-            ev4_map = {name: data for name, data in ev4}
-            assert ev4_names.index("audit_receipt") < ev4_names.index("error")
-            assert ev4_map["error"]["code"] == "MULTI_STATEMENT"
-            assert ev4_map["audit_receipt"]["persona"] == "APAC_Manager"
+                # 4. Adversarial SQLi prompt on reused thread_id -> blocked & audited BEFORE error
+                r4 = await client.post(
+                    "/api/v1/chat/stream",
+                    json={
+                        "prompt": "SELECT 1; DROP TABLE fact_sales",
+                        "persona": "APAC_Manager",
+                        "thread_id": f"th-{unique_tag}",
+                    },
+                )
+                assert r4.status_code == 200
+                ev4 = _parse_sse(r4.text)
+                ev4_names = [name for name, _ in ev4]
+                ev4_map = {name: data for name, data in ev4}
+                assert ev4_names.index("audit_receipt") < ev4_names.index("error")
+                assert ev4_map["error"]["code"] == "MULTI_STATEMENT"
+                assert ev4_map["audit_receipt"]["persona"] == "APAC_Manager"
 
-            # 5. Subsequent valid prompt on the SAME thread_id must NOT stay locked in BLOCKED
-            r5 = await client.post(
-                "/api/v1/chat/stream",
-                json={
-                    "prompt": f"Show regional stockout rate ({unique_tag})",
-                    "persona": "APAC_Manager",
-                    "thread_id": f"th-{unique_tag}",
-                },
-            )
-            assert r5.status_code == 200
-            ev5_map = {name: data for name, data in _parse_sse(r5.text)}
-            assert "error" not in ev5_map
-            assert ev5_map["data_rows"]["row_count"] > 0
-            assert {row["region_code"] for row in ev5_map["data_rows"]["rows"]} == {"APAC"}
+                # 5. Subsequent valid prompt on the SAME thread_id must NOT stay locked in BLOCKED
+                r5 = await client.post(
+                    "/api/v1/chat/stream",
+                    json={
+                        "prompt": f"Show regional stockout rate ({unique_tag})",
+                        "persona": "APAC_Manager",
+                        "thread_id": f"th-{unique_tag}",
+                    },
+                )
+                assert r5.status_code == 200
+                ev5_map = {name: data for name, data in _parse_sse(r5.text)}
+                assert "error" not in ev5_map
+                assert ev5_map["data_rows"]["row_count"] > 0
+                assert {row["region_code"] for row in ev5_map["data_rows"]["rows"]} == {"APAC"}
 
-            # 6. Verify cryptographic audit ledger integrity & listing API
-            verify_resp = await client.get("/api/v1/audit/verify")
-            assert verify_resp.status_code == 200
-            verify_data = verify_resp.json()
-            assert verify_data["valid"] is True
-            assert verify_data["checked_rows"] >= 5
-            assert verify_data["broken_seq_id"] is None
+                # 6. Verify cryptographic audit ledger integrity & listing API
+                verify_resp = await client.get("/api/v1/audit/verify")
+                assert verify_resp.status_code == 200
+                verify_data = verify_resp.json()
+                assert verify_data["valid"] is True
+                assert verify_data["checked_rows"] >= 5
+                assert verify_data["broken_seq_id"] is None
 
-            ledger_resp = await client.get("/api/v1/audit/ledger", params={"limit": 10})
-            assert ledger_resp.status_code == 200
-            ledger_data = ledger_resp.json()
-            assert ledger_data["total"] >= 5
-            statuses = {item["status"] for item in ledger_data["items"]}
-            assert {"ALLOWED", "CACHED", "BLOCKED"}.issubset(statuses)
+                ledger_resp = await client.get("/api/v1/audit/ledger", params={"limit": 10})
+                assert ledger_resp.status_code == 200
+                ledger_data = ledger_resp.json()
+                assert ledger_data["total"] >= 5
+                statuses = {item["status"] for item in ledger_data["items"]}
+                assert {"ALLOWED", "CACHED", "BLOCKED"}.issubset(statuses)
+    finally:
+        monkeypatch.delenv("SEMANTIC_SCHEMA_VERSION", raising=False)
+        get_settings.cache_clear()
 
 
 async def test_auth_enforcement_blocks_unauthenticated_and_privilege_escalation(
