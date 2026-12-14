@@ -160,6 +160,25 @@ export function extractKpiSummaries(
   });
 }
 
+function sanitizeUntrustedOption(
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const safe: Record<string, unknown> = { ...raw };
+  if (typeof safe.tooltip === "object" && safe.tooltip !== null && !Array.isArray(safe.tooltip)) {
+    const tooltipCopy = { ...(safe.tooltip as Record<string, unknown>) };
+    delete tooltipCopy.formatter;
+    delete tooltipCopy.renderMode;
+    safe.tooltip = tooltipCopy;
+  }
+  if (typeof safe.title === "object" && safe.title !== null && !Array.isArray(safe.title)) {
+    const titleCopy = { ...(safe.title as Record<string, unknown>) };
+    delete titleCopy.link;
+    delete titleCopy.sublink;
+    safe.title = titleCopy;
+  }
+  return safe;
+}
+
 export function buildChartOptionForMode(
   mode: ChartViewMode,
   chartSpec?: ChartSpecData | null,
@@ -167,10 +186,12 @@ export function buildChartOptionForMode(
 ): EChartsOption {
   const titleText = chartSpec?.title ?? "SentinelBI Visualization";
 
-  // If mode matches the backend-compiled chart_spec mode, preserve backend option
+  // If mode matches the backend-compiled chart_spec mode, preserve sanitized backend option
   // enhanced with enterprise palette, crisp grid padding, and readable axis labels.
   if (chartSpec?.option && mode === inferChartMode(chartSpec, dataRows)) {
-    const base = chartSpec.option as Record<string, unknown>;
+    const base = sanitizeUntrustedOption(
+      chartSpec.option as Record<string, unknown>,
+    );
     return {
       color: ENTERPRISE_PALETTE,
       ...base,
@@ -187,10 +208,14 @@ export function buildChartOptionForMode(
   }
 
   if (!dataRows || dataRows.rows.length === 0 || mode === "table") {
-    return (chartSpec?.option as EChartsOption) ?? {
-      title: { text: titleText },
-      series: [],
-    };
+    return chartSpec?.option
+      ? (sanitizeUntrustedOption(
+          chartSpec.option as Record<string, unknown>,
+        ) as EChartsOption)
+      : {
+          title: { text: titleText },
+          series: [],
+        };
   }
 
   const { xField, yFields } = inferAxesFields(dataRows);
@@ -333,7 +358,13 @@ export function formatCellValue(
 
 function escapeCsvCell(raw: unknown): string {
   if (raw === null || raw === undefined) return "";
-  const str = String(raw);
+  let str = String(raw);
+  // Neutralize spreadsheet formula injection for string values while leaving negative numbers intact.
+  const isNumericString =
+    typeof raw === "number" || /^-?\d+(?:\.\d+)?$/.test(str.trim());
+  if (!isNumericString && /^[=+@\t\r-]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

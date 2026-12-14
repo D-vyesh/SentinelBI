@@ -46,6 +46,15 @@ async function parseErrorDetail(res: Response): Promise<string> {
   return res.statusText || `HTTP ${res.status}`;
 }
 
+export function getBearerToken(): string | null {
+  try {
+    const token = window.sessionStorage.getItem("sentinelbi_bearer_token");
+    return token && token.trim().length > 0 ? token.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 async function apiFetchJson<T>(
   url: string,
   persona?: PersonaId,
@@ -55,8 +64,14 @@ async function apiFetchJson<T>(
   if (!headers.has("Accept")) {
     headers.set("Accept", "application/json");
   }
-  if (persona && url.startsWith("/api/v1/")) {
-    headers.set("x-sentinel-persona", persona);
+  if (url.startsWith("/api/v1/")) {
+    const bearer = getBearerToken();
+    if (bearer && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${bearer}`);
+    }
+    if (persona) {
+      headers.set("x-sentinel-persona", persona);
+    }
   }
 
   const response = await fetch(url, {
@@ -85,10 +100,10 @@ export function fetchAnomalies(
 export function scanAnomalies(
   persona: PersonaId,
   payload: AnomalyScanRequest = {
-    z_threshold: 2.5,
+    z_threshold: 3.0,
     window_days: 30,
-    generate_narratives: true,
-    persist: true,
+    generate_narratives: false,
+    persist: persona !== "Auditor_RO",
   },
 ): Promise<AnomalyScanResponse> {
   return apiFetchJson<AnomalyScanResponse>("/api/v1/anomalies/scan", persona, {
@@ -119,7 +134,7 @@ export function fetchSemanticLineage(
 ): Promise<LineageDAG> {
   const params = new URLSearchParams();
   if (metricName && metricName !== "ALL") {
-    params.set("metric_name", metricName);
+    params.set("metric", metricName);
   }
   const qs = params.toString();
   return apiFetchJson<LineageDAG>(
@@ -132,12 +147,17 @@ export async function downloadSemanticExport(
   persona: PersonaId,
   format: "markdown" | "json",
 ): Promise<void> {
+  const exportHeaders: Record<string, string> = {
+    "x-sentinel-persona": persona,
+  };
+  const bearer = getBearerToken();
+  if (bearer) {
+    exportHeaders.Authorization = `Bearer ${bearer}`;
+  }
   const response = await fetch(
     `/api/v1/semantic/export?format=${encodeURIComponent(format)}`,
     {
-      headers: {
-        "x-sentinel-persona": persona,
-      },
+      headers: exportHeaders,
     },
   );
   if (!response.ok) {

@@ -62,6 +62,15 @@ const NODE_TYPE_COLORS: Record<LineageNode["node_type"], string> = {
   metric: "#0f766e",
 };
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function buildLineageGraphOption(dag: LineageDAG): EChartsOption {
   const buckets: Record<LineageNode["node_type"], LineageNode[]> = {
     physical_column: [],
@@ -110,13 +119,18 @@ function buildLineageGraphOption(dag: LineageDAG): EChartsOption {
       },
       tooltip: {
         formatter: () => {
-          const tableInfo = node.table_name
-            ? `<br/><span style="color:#64748b">Source:</span> ${node.table_name}${node.column_name ? `.${node.column_name}` : ""}`
+          const safeLabel = escapeHtml(node.label);
+          const safeType = escapeHtml(node.node_type);
+          const safeTable = node.table_name ? escapeHtml(node.table_name) : "";
+          const safeCol = node.column_name ? escapeHtml(node.column_name) : "";
+          const safeSql = node.expression_sql ? escapeHtml(node.expression_sql) : "";
+          const tableInfo = safeTable
+            ? `<br/><span style="color:#64748b">Source:</span> ${safeTable}${safeCol ? `.${safeCol}` : ""}`
             : "";
-          const sqlInfo = node.expression_sql
-            ? `<br/><code style="font-size:11px">${node.expression_sql}</code>`
+          const sqlInfo = safeSql
+            ? `<br/><code style="font-size:11px">${safeSql}</code>`
             : "";
-          return `<strong>${node.label}</strong> <span style="opacity:.75">[${node.node_type}]</span>${tableInfo}${sqlInfo}`;
+          return `<strong>${safeLabel}</strong> <span style="opacity:.75">[${safeType}]</span>${tableInfo}${sqlInfo}`;
         },
       },
     }));
@@ -126,7 +140,8 @@ function buildLineageGraphOption(dag: LineageDAG): EChartsOption {
     source: edge.source,
     target: edge.target,
     tooltip: {
-      formatter: () => `${edge.source} &rarr; ${edge.target} (${edge.relation})`,
+      formatter: () =>
+        `${escapeHtml(edge.source)} &rarr; ${escapeHtml(edge.target)} (${escapeHtml(edge.relation)})`,
     },
     lineStyle: {
       color: "#94a3b8",

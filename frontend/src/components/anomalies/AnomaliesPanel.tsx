@@ -61,19 +61,23 @@ export function AnomaliesPanel(): React.ReactElement {
     retry: 1,
   });
 
+  const isReadOnlyAuditor = activePersona === "Auditor_RO";
+
   const scanMutation = useMutation({
     mutationFn: () =>
       scanAnomalies(activePersona, {
-        z_threshold: 2.5,
+        z_threshold: 3.0,
         window_days: 30,
-        generate_narratives: true,
-        persist: true,
+        generate_narratives: false,
+        persist: !isReadOnlyAuditor,
       }),
     onSuccess: (result) => {
       setLastScanResult(result);
-      void queryClient.invalidateQueries({
-        queryKey: ["anomalies", activePersona],
-      });
+      if (!isReadOnlyAuditor) {
+        void queryClient.invalidateQueries({
+          queryKey: ["anomalies", activePersona],
+        });
+      }
     },
   });
 
@@ -153,7 +157,9 @@ export function AnomaliesPanel(): React.ReactElement {
                 )}
                 {scanMutation.isPending
                   ? "Scanning Warehouse..."
-                  : "Run 30-Day Z-Score Scan"}
+                  : isReadOnlyAuditor
+                    ? "Run Read-Only Z-Score Scan"
+                    : "Run 30-Day Z-Score Scan"}
               </Button>
             </div>
           </div>

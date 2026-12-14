@@ -77,6 +77,7 @@ export function AuditLedgerTab(): React.ReactElement {
       statusFilter,
       offset,
     ],
+    enabled: personaMeta.canViewAuditLedger,
     queryFn: () =>
       fetchAuditLedger(activePersona, {
         limit: PAGE_SIZE,

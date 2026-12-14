@@ -11,6 +11,7 @@
  */
 import { createParser, type EventSourceMessage, type ParseError } from "eventsource-parser";
 
+import { getBearerToken } from "@/lib/api";
 import type { PersonaId } from "@/types/personas";
 import type { SentinelSseEvent } from "@/types/sse";
 
@@ -74,13 +75,19 @@ export async function streamCopilotChat({
   onEvent,
   onParseWarning,
 }: ChatStreamOptions): Promise<void> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+    "x-sentinel-persona": persona,
+  };
+  const bearer = getBearerToken();
+  if (bearer) {
+    headers.Authorization = `Bearer ${bearer}`;
+  }
+
   const response = await fetch("/api/v1/chat/stream", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-      "x-sentinel-persona": persona,
-    },
+    headers,
     body: JSON.stringify({
       prompt,
       persona,
