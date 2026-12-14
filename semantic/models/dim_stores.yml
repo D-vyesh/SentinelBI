@@ -1,0 +1,114 @@
+models:
+  - name: dim_stores
+    description: >-
+      Physical and omnichannel retail store locations across all operating regions, including
+      store format, city, country, opening date, and retail square footage. Protected by FORCE RLS on region_code.
+    semantic_model:
+      enabled: true
+      name: stores
+      config:
+        meta:
+          owner: retail-operations
+          table_role: dimension
+          rls_column: region_code
+          synonyms:
+            - store
+            - stores
+            - branch
+            - retail location
+            - boutique
+            - outlet
+            - flagship
+            - store format
+            - square footage
+    columns:
+      - name: store_id
+        description: Surrogate integer primary key uniquely identifying each retail store.
+        entity:
+          type: primary
+          name: store
+          description: Primary store entity joined from fact_sales and fact_inventory.
+      - name: store_code
+        description: Business store identifier formatted as STR-<REGION>-<NN> (for example STR-APAC-01, STR-EMEA-04).
+        entity:
+          type: unique
+          name: store_code
+          description: Unique natural store code identifier.
+        dimension:
+          type: categorical
+          name: store_code
+          description: Store business code prefix STR-.
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - store_code
+              - STR-
+              - STR-APAC-01
+              - STR-EMEA-01
+              - STR-NA-01
+              - store code
+              - store number
+      - name: store_name
+        description: Full display name of the retail store including city and store format.
+        dimension:
+          type: categorical
+          name: store_name
+          description: Display name of the store.
+      - name: region_code
+        description: Operating region code foreign key referencing dim_regions and governing FORCE RLS isolation.
+        entity:
+          type: foreign
+          name: region
+          description: Foreign key to operating region entity.
+      - name: country
+        description: Country where the retail store operates.
+        dimension:
+          type: categorical
+          name: country
+          description: Store country.
+      - name: city
+        description: City where the retail store operates.
+        dimension:
+          type: categorical
+          name: city
+          description: Store city.
+      - name: store_format
+        description: Retail store tier classification (Flagship, Mall, Express, Outlet).
+        dimension:
+          type: categorical
+          name: store_format
+          description: Store retail format category.
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - store_format
+              - store format
+              - flagship
+              - mall
+              - express
+              - outlet
+              - store tier
+      - name: opened_date
+        description: Calendar date when the store first opened for retail trading.
+        granularity: day
+        dimension:
+          type: time
+          name: opened_date
+          description: Store opening date.
+      - name: sqft
+        description: Total retail selling floor area of the store measured in square feet.
+        dimension:
+          type: categorical
+          name: sqft
+          description: Store floor space in square feet.
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - sqft
+              - square feet
+              - floor space
+              - store size
+              - footprint

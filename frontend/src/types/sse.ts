@@ -1,3 +1,12 @@
+/**
+ * Purpose:
+ *   Discriminated union TypeScript contracts for SentinelBI Server-Sent Events (SSE).
+ *
+ * Responsibilities:
+ *   - Mirrors every typed event emitted by FastAPI's native `fastapi.sse` chat stream
+ *     (`stage_update`, `sql_diff`, `data_rows`, `chart_spec`, `token`, `audit_receipt`,
+ *     `error`, `done`).
+ */
 import type { EChartsOption } from "echarts";
 
 export type SentinelSseEvent =

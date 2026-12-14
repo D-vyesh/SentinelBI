@@ -1,4 +1,9 @@
-"""Phase 1 retail star schema, 24 monthly partitions, FORCE RLS, and audit ledger.
+"""Retail star schema, 24 monthly partitions, FORCE RLS, and audit ledger.
+
+Purpose:
+    Creates the SentinelBI PostgreSQL 18 warehouse schema, hardened database roles,
+    24 declarative monthly partitions on `fact_sales`, fail-closed FORCE RLS policies,
+    pgvector HNSW + dual tsvector GIN indexes, and the append-only `audit.query_ledger`.
 
 Revision ID: 0001_phase1_warehouse
 Revises:

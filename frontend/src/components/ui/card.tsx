@@ -1,3 +1,7 @@
+/**
+ * Purpose:
+ *   Composable `Card` container primitives (`Card`, `CardHeader`, `CardTitle`, `CardDescription`, `CardContent`).
+ */
 import * as React from "react";
 
 import { cn } from "@/lib/utils";

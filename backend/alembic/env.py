@@ -1,4 +1,18 @@
-"""Alembic migration environment for SentinelBI."""
+"""Alembic migration environment for SentinelBI.
+
+Purpose:
+    Configures offline and online SQLAlchemy migration execution against `Base.metadata`.
+
+Responsibilities:
+    - Resolves the synchronous `psycopg` admin URL from Alembic CLI options or `Settings`.
+    - Enables `include_schemas=True` so both `public` and `audit` schemas are tracked.
+
+Dependencies:
+    - `alembic.context`, `app.core.config.get_settings`, `app.db.models.Base`, `app.db.session`.
+
+Integration:
+    Invoked by `alembic upgrade head` and ephemeral test DB setup in `tests/security`.
+"""
 
 from __future__ import annotations
 

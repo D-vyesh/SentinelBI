@@ -40,7 +40,7 @@ SentinelBI operates across the **Antigravity App** (Mission Control / Agent Mana
 
 - **Strict TDD for critical layers**: For security, SQL rewriting, RLS, and audit modules, follow: define Pydantic/interface contracts -> write failing `pytest` tests -> implement minimal passing code -> refactor.
 - **Async-first backend**: Keep backend fully async; never introduce blocking I/O (`time.sleep`, sync `requests`, sync DB drivers) inside FastAPI route handlers or LangGraph async nodes.
-- **Post-phase quality gate**: After every phase, verify zero lint errors (`ruff check`), zero type errors (`mypy` / `tsc --noEmit`), and green `pytest` suites.
+- **Post-milestone quality gate**: After every milestone, verify zero lint errors (`ruff check`), zero type errors (`mypy` / `tsc --noEmit`), and green `pytest` suites.
 - **Verifiable Human-in-the-Loop (HITL) Milestone Artifacts**:
   1. **Implementation Plans**: Scoped architecture, files impacted, MCP verification evidence, worktree split, and rollback plan—submitted for review before broad or multi-file edits.
   2. **Code Diffs**: Clean, formatted, linted, and security-reviewed diffs with passing unit/integration checks.

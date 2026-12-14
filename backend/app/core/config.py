@@ -1,4 +1,22 @@
-"""Typed environment settings for SentinelBI."""
+"""Typed environment settings for SentinelBI.
+
+Purpose:
+    Centralizes runtime configuration for PostgreSQL roles, Redis, lakehouse/semantic
+    directories, audit HMAC secrets, LLM/embedding providers, and Azure Monitor OTel.
+
+Responsibilities:
+    - Loads `.env` from the repository root with alias support for legacy env var names.
+    - Enforces fail-closed production/staging validation (rejecting placeholder passwords
+      and undersized HMAC secrets).
+    - Builds synchronous admin database URLs safely using `sqlalchemy.engine.URL.create`.
+
+Dependencies:
+    - `pydantic_settings.BaseSettings` and `sqlalchemy.engine`.
+
+Integration:
+    Consumed across API routes, database engine factories, Alembic migrations, CLI tools,
+    and `app.main` via the cached `get_settings()` accessor.
+"""
 
 from __future__ import annotations
 
@@ -51,16 +69,21 @@ class Settings(BaseSettings):
 
     # Lakehouse local catalog & storage
     lakehouse_dir: Path = _REPO_ROOT / "lakehouse"
+    semantic_dir: Path = _REPO_ROOT / "semantic"
 
-    # Audit ledger secret (populated via AUDIT_HMAC_SECRET env var in Phase 1+)
+    # Audit ledger secret (populated via AUDIT_HMAC_SECRET env var)
     audit_hmac_secret: str = ""
 
-    # LLM providers
+    # LLM & embedding providers
     llm_provider: Literal["azure", "gemini", "groq"] = "gemini"
+    embedding_provider: Literal["auto", "azure", "gemini", "local"] = "auto"
     azure_ai_project_endpoint: str | None = None
     azure_openai_deployment: str | None = None
+    azure_openai_embedding_deployment: str = "text-embedding-3-small"
     gemini_api_key: str | None = None
     google_api_key: str | None = None
+    gemini_embedding_model: str = "gemini-embedding-001"
+    embedding_dimensions: int = 1536
     groq_api_key: str | None = None
 
     # Observability

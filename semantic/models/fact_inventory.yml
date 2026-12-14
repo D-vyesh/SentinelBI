@@ -1,0 +1,132 @@
+models:
+  - name: fact_inventory
+    description: >-
+      Periodic store-SKU inventory snapshot fact table (864,000 rows across 48 stores, 500 SKUs,
+      and 36 snapshots) tracking on-hand stock quantities, reorder points, stockout flags, and
+      days of supply. Protected by FORCE RLS on region_code.
+    semantic_model:
+      enabled: true
+      name: inventory
+      config:
+        meta:
+          owner: supply-chain-analytics
+          table_role: fact
+          rls_column: region_code
+          synonyms:
+            - inventory
+            - stock
+            - stock levels
+            - on hand
+            - warehouse inventory
+            - fulfillment
+            - replenishment
+            - out of stock
+            - stockout
+    agg_time_dimension: snapshot_date
+    columns:
+      - name: inventory_id
+        description: Surrogate bigint primary key uniquely identifying each store-SKU inventory snapshot row.
+        entity:
+          type: primary
+          name: inventory_snapshot
+          description: Primary inventory snapshot entity.
+      - name: snapshot_date
+        description: Calendar date when the store-SKU inventory position was captured.
+        granularity: day
+        dimension:
+          type: time
+          name: snapshot_date
+          description: Inventory snapshot date.
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - snapshot_date
+              - inventory date
+              - stock snapshot date
+      - name: region_code
+        description: Operating region foreign key referencing dim_regions and governing FORCE RLS isolation.
+        entity:
+          type: foreign
+          name: region
+          description: Foreign key to operating region entity.
+      - name: store_id
+        description: Retail store foreign key referencing dim_stores.
+        entity:
+          type: foreign
+          name: store
+          description: Foreign key to store entity.
+      - name: product_id
+        description: Merchandise SKU foreign key referencing dim_products.
+        entity:
+          type: foreign
+          name: product
+          description: Foreign key to product entity.
+      - name: on_hand_qty
+        description: Physical sellable units on hand in the store at snapshot_date.
+      - name: reorder_point
+        description: Minimum threshold quantity that triggers store inventory replenishment.
+      - name: stockout_flag
+        description: Boolean indicator set to true when store-SKU on_hand_qty is zero (out of stock).
+        dimension:
+          type: categorical
+          name: stockout_flag
+          description: Out-of-stock boolean flag.
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - stockout_flag
+              - out of stock flag
+              - zero inventory
+              - stockout indicator
+      - name: days_of_supply
+        description: Estimated calendar days of retail demand covered by current on-hand inventory.
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - days_of_supply
+              - days of supply
+              - inventory cover
+              - stock coverage days
+              - replenishment horizon
+    metrics:
+      - name: avg_days_of_supply
+        label: Average Days of Supply
+        description: Mean estimated days of retail demand covered by current store-SKU on-hand inventory before replenishment.
+        type: simple
+        agg: average
+        expr: days_of_supply
+        config:
+          meta:
+            is_governed_kpi: true
+            unit: days
+            owner: supply-chain-analytics
+            synonyms:
+              - avg_days_of_supply
+              - average days of supply
+              - days of inventory coverage
+              - inventory runway
+              - stock cover days
+              - replenishment coverage
+      - name: stockout_snapshot_count
+        label: Stockout Snapshot Count (Base Measure)
+        description: Internal base aggregation counting store-SKU snapshots where stockout_flag is true for stockout_rate numerator.
+        type: simple
+        agg: sum
+        expr: "CASE WHEN stockout_flag THEN 1 ELSE 0 END"
+        config:
+          meta:
+            is_governed_kpi: false
+            unit: integer
+      - name: inventory_snapshot_count
+        label: Inventory Snapshot Count (Base Measure)
+        description: Internal base aggregation counting total store-SKU inventory snapshot rows for stockout_rate denominator.
+        type: simple
+        agg: count
+        expr: inventory_id
+        config:
+          meta:
+            is_governed_kpi: false
+            unit: integer

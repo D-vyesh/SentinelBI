@@ -1,3 +1,7 @@
+/**
+ * Purpose:
+ *   Styled Radix UI `Tabs` primitives (`Tabs`, `TabsList`, `TabsTrigger`, `TabsContent`).
+ */
 import * as React from "react";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
 

@@ -1,4 +1,25 @@
-"""Tamper-evident HMAC-SHA256 audit ledger writer and chain integrity verifier."""
+"""Tamper-evident HMAC-SHA256 audit ledger writer and chain integrity verifier.
+
+Purpose:
+    Appends immutable query audit entries to `audit.query_ledger` and verifies end-to-end
+    cryptographic hash-chain continuity across all persisted rows.
+
+Responsibilities:
+    - Builds deterministic pipe-delimited canonical payloads binding SQL and sorted JSON
+      metadata via SHA-256 digests.
+    - Serializes concurrent chain writes using a PostgreSQL transaction-level advisory lock
+      (`pg_advisory_xact_lock`) before reading the current head hash.
+    - Verifies `prev_hash` linkage, Pydantic schema integrity, and constant-time HMAC-SHA256
+      digests across every row in `verify_audit_chain`.
+
+Dependencies:
+    - `sqlalchemy.ext.asyncio.AsyncEngine` and `app.audit.schemas`.
+
+Integration:
+    Tested directly by `tests/unit/test_audit_ledger.py` and
+    `tests/security/test_rls_and_audit_ledger.py`, and consumed by downstream governance and
+    agent pipelines.
+"""
 
 from __future__ import annotations
 
@@ -20,9 +41,13 @@ from app.audit.schemas import (
 _AUDIT_CHAIN_LOCK_KEY = "sentinelbi_audit_chain"
 
 
+def _canonical_json_dumps(metadata: dict[str, str | int | bool | None]) -> str:
+    """Serialize metadata deterministically so hashing and JSONB persistence never drift."""
+    return json.dumps(metadata, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
 def _canonical_json_sha256(metadata: dict[str, str | int | bool | None]) -> str:
-    serialized = json.dumps(metadata, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+    return hashlib.sha256(_canonical_json_dumps(metadata).encode("utf-8")).hexdigest()
 
 
 def build_canonical_string(prev_hash: str, entry: AuditEntryCreate) -> str:
@@ -74,6 +99,7 @@ async def append_audit_entry(
         raise ValueError("AUDIT_HMAC_SECRET must be configured before writing audit entries")
 
     async with engine.begin() as conn:
+        # Serialize chain-head reads and inserts across concurrent transactions to prevent forks.
         await conn.execute(
             text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
             {"lock_key": _AUDIT_CHAIN_LOCK_KEY},
@@ -138,9 +164,7 @@ async def append_audit_entry(
                 "subplans_removed": entry.subplans_removed,
                 "prev_hash": prev_hash,
                 "entry_hash": entry_hash,
-                "metadata_json": json.dumps(
-                    entry.metadata, sort_keys=True, separators=(",", ":"), ensure_ascii=True
-                ),
+                "metadata_json": _canonical_json_dumps(entry.metadata),
             },
         )
         if seq_id is None:
@@ -244,6 +268,7 @@ async def verify_audit_chain(
                 secret,
                 build_canonical_string(expected_prev, reconstructed),
             )
+            # Constant-time comparison avoids timing leaks on HMAC signature validation.
             if not hmac.compare_digest(str(row["entry_hash"]), expected_hash):
                 return AuditVerificationResult(
                     valid=False,

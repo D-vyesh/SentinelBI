@@ -1,0 +1,132 @@
+models:
+  - name: dim_customers
+    description: >-
+      Synthetic retail customer dimension with loyalty tiers, signup cohorts, and regional scoping
+      under FORCE RLS. Contains PII-restricted contact attributes (full_name, email, phone_number)
+      that require pii_cleared authorization and are prohibited inside aggregate metrics.
+    semantic_model:
+      enabled: true
+      name: customers
+      config:
+        meta:
+          owner: customer-analytics
+          table_role: dimension
+          rls_column: region_code
+          synonyms:
+            - customer
+            - customers
+            - shopper
+            - shoppers
+            - buyer
+            - member
+            - loyalty
+            - PII
+            - customer contact
+    columns:
+      - name: customer_id
+        description: Surrogate integer primary key uniquely identifying each customer account.
+        entity:
+          type: primary
+          name: customer
+          description: Primary customer entity joined from fact_sales.
+      - name: customer_code
+        description: Unique business customer identifier formatted as CUST-000001 through CUST-025000.
+        entity:
+          type: unique
+          name: customer_code
+          description: Unique natural customer code.
+        dimension:
+          type: categorical
+          name: customer_code
+          description: Customer code prefix CUST-.
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - customer_code
+              - CUST-
+              - CUST-000001
+              - customer number
+              - member id
+      - name: region_code
+        description: Operating region code foreign key referencing dim_regions and governing FORCE RLS isolation.
+        entity:
+          type: foreign
+          name: region
+          description: Foreign key to operating region entity.
+      - name: full_name
+        description: PII-restricted customer full legal name; blocked or masked unless user persona has pii_cleared=true.
+        dimension:
+          type: categorical
+          name: full_name
+          description: Restricted customer full name (PII).
+        config:
+          meta:
+            pii: true
+            allow_in_metrics: false
+            index_in_catalog: true
+            synonyms:
+              - full_name
+              - customer name
+              - shopper name
+              - PII name
+              - personal information
+      - name: email
+        description: PII-restricted customer email address; blocked or masked unless user persona has pii_cleared=true.
+        dimension:
+          type: categorical
+          name: email
+          description: Restricted customer email address (PII).
+        config:
+          meta:
+            pii: true
+            allow_in_metrics: false
+            index_in_catalog: true
+            synonyms:
+              - email
+              - customer email
+              - email address
+              - contact details
+              - PII
+      - name: phone_number
+        description: PII-restricted customer telephone number; blocked or masked unless user persona has pii_cleared=true.
+        dimension:
+          type: categorical
+          name: phone_number
+          description: Restricted customer phone number (PII).
+        config:
+          meta:
+            pii: true
+            allow_in_metrics: false
+            index_in_catalog: true
+            synonyms:
+              - phone_number
+              - phone
+              - telephone
+              - contact number
+              - PII phone
+      - name: loyalty_tier
+        description: Customer loyalty membership tier (Bronze, Silver, Gold, Platinum).
+        dimension:
+          type: categorical
+          name: loyalty_tier
+          description: Customer loyalty program segment.
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - loyalty_tier
+              - loyalty tier
+              - loyalty segment
+              - bronze
+              - silver
+              - gold
+              - platinum
+              - membership tier
+      - name: signup_date
+        description: Calendar date when the customer enrolled in the retail loyalty program.
+        granularity: day
+        dimension:
+          type: time
+          name: signup_date
+          description: Customer enrollment cohort date.

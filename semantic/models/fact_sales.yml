@@ -1,0 +1,210 @@
+models:
+  - name: fact_sales
+    description: >-
+      Monthly range-partitioned retail sales transaction fact table (24 partitions 2025-01 through 2026-12,
+      500,050 rows) storing line-level quantities, discounts, gross revenue, net revenue, COGS,
+      and gross margin across channels, stores, products, and customers. Protected by FORCE RLS on region_code.
+    semantic_model:
+      enabled: true
+      name: sales
+      config:
+        meta:
+          owner: finance-analytics
+          table_role: fact
+          rls_column: region_code
+          partition_key: sale_date
+          synonyms:
+            - sales
+            - transactions
+            - orders
+            - revenue
+            - bookings
+            - checkout
+            - point of sale
+            - pos
+            - top-line
+            - profitability
+            - units
+            - quantity
+            - volume
+            - demand
+            - basket
+            - channel
+    agg_time_dimension: sale_date
+    columns:
+      - name: sale_id
+        description: Transaction identifier forming the composite primary key with sale_date.
+        entity:
+          type: primary
+          name: sale
+          description: Primary sales transaction entity.
+      - name: sale_date
+        description: Transaction calendar date and declarative monthly range partition key (always filter with half-open SARGable intervals).
+        granularity: day
+        dimension:
+          type: time
+          name: sale_date
+          description: Sales transaction date (partition key).
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - sale_date
+              - transaction date
+              - order date
+              - sales period
+              - quarter
+              - month
+              - partition key
+      - name: region_code
+        description: Operating region foreign key referencing dim_regions and governing FORCE RLS isolation.
+        entity:
+          type: foreign
+          name: region
+          description: Foreign key to operating region entity.
+      - name: store_id
+        description: Retail store foreign key referencing dim_stores.
+        entity:
+          type: foreign
+          name: store
+          description: Foreign key to store entity.
+      - name: product_id
+        description: Merchandise SKU foreign key referencing dim_products.
+        entity:
+          type: foreign
+          name: product
+          description: Foreign key to product entity.
+      - name: customer_id
+        description: Customer account foreign key referencing dim_customers.
+        entity:
+          type: foreign
+          name: customer
+          description: Foreign key to customer entity.
+      - name: channel
+        description: Omnichannel sales fulfillment channel (In-Store, Online, Click-and-Collect).
+        dimension:
+          type: categorical
+          name: channel
+          description: Retail sales channel.
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - channel
+              - sales channel
+              - shopping channel
+              - online
+              - in-store
+              - click and collect
+              - omnichannel
+      - name: quantity
+        description: Number of product units purchased in the sales transaction line.
+      - name: unit_price
+        description: Unit selling list price in USD at the time of transaction.
+      - name: discount_amount
+        description: Total promotional discount dollars deducted from gross revenue on the transaction.
+      - name: gross_revenue
+        description: Pre-discount gross transaction value in USD (quantity multiplied by unit_price).
+      - name: net_revenue
+        description: Net recognized transaction revenue in USD after promotional discounts (gross_revenue minus discount_amount).
+      - name: cogs
+        description: Cost of goods sold in USD for the transacted units (quantity multiplied by unit_cost).
+      - name: gross_margin
+        description: Gross profit dollars earned on the transaction in USD (net_revenue minus cogs).
+    metrics:
+      - name: net_revenue
+        label: Net Revenue (USD)
+        description: Total recognized net sales revenue in USD after promotional discounts across transactions.
+        type: simple
+        agg: sum
+        expr: net_revenue
+        config:
+          meta:
+            is_governed_kpi: true
+            unit: currency_usd
+            owner: finance-analytics
+            synonyms:
+              - net_revenue
+              - net revenue
+              - net sales
+              - top-line revenue
+              - revenue after discounts
+              - total sales revenue
+              - monthly_net_revenue_usd
+      - name: gross_margin_amt
+        label: Gross Margin Amount (USD)
+        description: Total gross profit dollars earned after deducting cost of goods sold (COGS) from net revenue.
+        type: simple
+        agg: sum
+        expr: gross_margin
+        config:
+          meta:
+            is_governed_kpi: true
+            unit: currency_usd
+            owner: finance-analytics
+            synonyms:
+              - gross_margin_amt
+              - gross margin amount
+              - gross profit
+              - gross profit dollars
+              - margin dollars
+              - total profit
+      - name: total_units_sold
+        label: Total Units Sold
+        description: Total physical product units sold across retail transactions and channels.
+        type: simple
+        agg: sum
+        expr: quantity
+        config:
+          meta:
+            is_governed_kpi: true
+            unit: integer
+            owner: merchandising-analytics
+            synonyms:
+              - total_units_sold
+              - units sold
+              - unit volume
+              - sales volume
+              - item quantity
+              - demand volume
+              - how many units
+      - name: gross_revenue_total
+        label: Gross Revenue Total (Base Measure)
+        description: Internal base aggregation summing pre-discount gross_revenue for promo_discount_rate denominator.
+        type: simple
+        agg: sum
+        expr: gross_revenue
+        config:
+          meta:
+            is_governed_kpi: false
+            unit: currency_usd
+      - name: discount_amount_total
+        label: Discount Amount Total (Base Measure)
+        description: Internal base aggregation summing discount_amount for promo_discount_rate numerator.
+        type: simple
+        agg: sum
+        expr: discount_amount
+        config:
+          meta:
+            is_governed_kpi: false
+            unit: currency_usd
+      - name: order_count
+        label: Order Count (Base Measure)
+        description: Internal base aggregation counting distinct sales transaction IDs for avg_order_value denominator.
+        type: simple
+        agg: count_distinct
+        expr: sale_id
+        config:
+          meta:
+            is_governed_kpi: false
+            unit: integer
+      - name: active_customer_count
+        label: Active Customer Count (Base Measure)
+        description: Internal base aggregation counting distinct transacting customers for revenue_per_customer denominator.
+        type: simple
+        agg: count_distinct
+        expr: customer_id
+        config:
+          meta:
+            is_governed_kpi: false
+            unit: integer

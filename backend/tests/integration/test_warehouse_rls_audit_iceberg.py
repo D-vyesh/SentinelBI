@@ -1,4 +1,4 @@
-"""Integration tests for Phase 1 warehouse counts, partitions, indexes, and Iceberg parity."""
+"""Integration tests for warehouse row counts, partitions, indexes, and Iceberg parity."""
 
 from __future__ import annotations
 

@@ -1,4 +1,21 @@
-"""Pydantic v2 contracts for the tamper-evident audit ledger."""
+"""Pydantic v2 contracts for the tamper-evident audit ledger.
+
+Purpose:
+    Defines validated input/output models for appending rows to `audit.query_ledger` and
+    reporting full hash-chain verification results.
+
+Responsibilities:
+    - Enforces strict character-set constraints on header fields (`persona`, `role`,
+      `allowed_regions`, `event_ts_utc`, `prompt_hash`) so canonical pipe-delimited HMAC
+      inputs remain unambiguous.
+    - Provides `AuditEntryCreate`, `AuditReceipt`, and `AuditVerificationResult`.
+
+Dependencies:
+    - `pydantic.BaseModel` and `uuid`.
+
+Integration:
+    Shared between `app.audit.ledger` and unit/security audit verification tests.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +28,7 @@ from pydantic import BaseModel, Field, field_validator
 
 GENESIS_HASH = "0" * 64
 
+# Reject `|` and control chars in header fields so pipe-joined HMAC payloads stay unambiguous.
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _SAFE_REGIONS_RE = re.compile(r"^[A-Za-z0-9_,]{0,128}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")

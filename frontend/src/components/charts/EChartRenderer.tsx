@@ -1,3 +1,15 @@
+/**
+ * Purpose:
+ *   Reusable React 19 wrapper around Apache ECharts with automatic container resizing.
+ *
+ * Responsibilities:
+ *   - Initializes an ECharts instance on mount, binds a `ResizeObserver`, and disposes
+ *     the instance cleanly on unmount.
+ *   - Updates chart options via `notMerge: true` without re-creating the canvas instance.
+ *
+ * Dependencies:
+ *   - `echarts` and `@/lib/utils.cn`.
+ */
 import { useEffect, useRef } from "react";
 import * as echarts from "echarts";
 import type { EChartsOption } from "echarts";
@@ -18,6 +30,8 @@ export function EChartRenderer({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
 
+  // Separate mount/resize lifecycle from option updates so changing `option` never
+  // tears down and re-initializes the underlying ECharts canvas instance.
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;

@@ -1,4 +1,21 @@
-"""SQLAlchemy 2.x ORM models for the SentinelBI warehouse, semantic catalog, and audit ledger."""
+"""SQLAlchemy 2.x ORM models for the SentinelBI warehouse, semantic catalog, and audit ledger.
+
+Purpose:
+    Declares the canonical relational metadata for retail dimensions, partitioned sales facts,
+    inventory snapshots, hybrid vector/tsvector catalog embeddings, anomaly alerts, and the
+    tamper-evident audit ledger.
+
+Responsibilities:
+    - Provides `Base.metadata` for Alembic migrations and offline schema catalog construction.
+    - Maps PostgreSQL-specific column types (`pgvector.Vector`, `TSVECTOR`, `JSONB`, `UUID`).
+
+Dependencies:
+    - `sqlalchemy`, `pgvector.sqlalchemy`, and `sqlalchemy.dialects.postgresql`.
+
+Integration:
+    Consumed by `alembic/env.py` for target metadata and by
+    `app.semantic.loader.build_catalog_from_sqlalchemy` for offline CertyFAST checks.
+"""
 
 from __future__ import annotations
 

@@ -1,0 +1,85 @@
+models:
+  - name: price_promo_history
+    description: >-
+      Regional promotional pricing windows specifying effective dates, promo campaign codes,
+      discount percentages, and promotional unit prices per SKU and region. Protected by FORCE RLS on region_code.
+    semantic_model:
+      enabled: true
+      name: price_promos
+      config:
+        meta:
+          owner: pricing-finops
+          table_role: fact
+          rls_column: region_code
+          synonyms:
+            - promo
+            - promotion
+            - promotions
+            - promotional pricing
+            - markdown
+            - markdowns
+            - discount schedule
+            - promo history
+            - campaign discount
+    agg_time_dimension: effective_from
+    columns:
+      - name: promo_id
+        description: Surrogate bigint primary key identifying each regional SKU promotional window.
+        entity:
+          type: primary
+          name: promo
+          description: Primary promotional window entity.
+      - name: product_id
+        description: Foreign key referencing the promoted SKU in dim_products.
+        entity:
+          type: foreign
+          name: product
+          description: Foreign key to product entity.
+      - name: region_code
+        description: Foreign key referencing the operating region in dim_regions and governing FORCE RLS isolation.
+        entity:
+          type: foreign
+          name: region
+          description: Foreign key to operating region entity.
+      - name: effective_from
+        description: Inclusive calendar start date of the promotional pricing window.
+        granularity: day
+        dimension:
+          type: time
+          name: effective_from
+          description: Promotion start date.
+      - name: effective_to
+        description: Inclusive calendar end date of the promotional pricing window.
+        granularity: day
+        dimension:
+          type: time
+          name: effective_to
+          description: Promotion end date.
+      - name: promo_code
+        description: Campaign promotional code formatted as PROMO-<REGION>-<PID> (for example PROMO-APAC-0003).
+        dimension:
+          type: categorical
+          name: promo_code
+          description: Promotional campaign code (PROMO- prefix).
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - promo_code
+              - PROMO-
+              - PROMO-APAC-0003
+              - campaign code
+              - coupon code
+              - promotional code
+      - name: discount_pct
+        description: Configured promotional percentage discount off catalog list price.
+        dimension:
+          type: categorical
+          name: discount_pct
+          description: Scheduled promotional discount percentage.
+      - name: promo_price
+        description: Effective promotional unit selling price in USD during the campaign window.
+        dimension:
+          type: categorical
+          name: promo_price
+          description: Effective promotional selling price in USD.

@@ -1,0 +1,101 @@
+models:
+  - name: anomaly_alerts
+    description: >-
+      Proactive statistical Z-score (|Z| >= 3.0) operational and FinOps anomaly alerts tracking
+      significant regional KPI deviations such as APAC gross margin drops, EMEA stockout spikes,
+      and NA revenue surges. Protected by FORCE RLS on region_code.
+    semantic_model:
+      enabled: true
+      name: anomaly_alerts
+      config:
+        meta:
+          owner: finops-observability
+          table_role: operational
+          rls_column: region_code
+          synonyms:
+            - anomaly
+            - anomalies
+            - anomaly_alerts
+            - alert
+            - alerts
+            - z-score
+            - spike
+            - drop
+            - unusual deviation
+            - outlier
+            - incident
+    agg_time_dimension: anomaly_date
+    columns:
+      - name: alert_id
+        description: Surrogate bigint primary key uniquely identifying each detected anomaly alert.
+        entity:
+          type: primary
+          name: anomaly_alert
+          description: Primary anomaly alert entity.
+      - name: detected_at
+        description: UTC timestamp when the statistical anomaly worker persisted the alert.
+        granularity: day
+        dimension:
+          type: time
+          name: detected_at
+          description: Alert detection timestamp.
+      - name: anomaly_date
+        description: Business date of the anomalous KPI observation.
+        granularity: day
+        dimension:
+          type: time
+          name: anomaly_date
+          description: Date of the anomalous metric period.
+      - name: region_code
+        description: Operating region foreign key referencing dim_regions and governing FORCE RLS isolation.
+        entity:
+          type: foreign
+          name: region
+          description: Foreign key to operating region entity.
+      - name: metric_name
+        description: Canonical name of the monitored KPI that breached the Z-score threshold.
+        dimension:
+          type: categorical
+          name: metric_name
+          description: Monitored KPI identifier.
+      - name: dimension_label
+        description: Business slice or root-cause label associated with the detected anomaly.
+        dimension:
+          type: categorical
+          name: dimension_label
+          description: Anomaly segment label.
+      - name: observed_value
+        description: Observed KPI value during the anomalous period.
+      - name: baseline_mean
+        description: Trailing rolling baseline average for the monitored KPI.
+      - name: baseline_stddev
+        description: Trailing rolling baseline sample standard deviation for the monitored KPI.
+      - name: z_score
+        description: Standardized Z-score magnitude measuring standard deviations from baseline mean.
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - z_score
+              - z-score
+              - sigma
+              - standard deviation breach
+              - statistical anomaly score
+      - name: severity
+        description: Alert severity tier (CRITICAL, HIGH, MEDIUM).
+        dimension:
+          type: categorical
+          name: severity
+          description: Operational severity classification.
+      - name: summary
+        description: Human-readable executive narrative summarizing the anomaly and root-cause signal.
+        dimension:
+          type: categorical
+          name: summary
+          description: Executive anomaly description.
+      - name: status
+        description: Alert triage lifecycle status (OPEN, ACKNOWLEDGED, RESOLVED).
+        dimension:
+          type: categorical
+          name: status
+          description: Alert triage status.

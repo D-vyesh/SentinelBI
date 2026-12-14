@@ -1,4 +1,22 @@
-"""Async PostgreSQL engines and pool-safe transactional RLS context helpers."""
+"""Async PostgreSQL engines and pool-safe transactional RLS context helpers.
+
+Purpose:
+    Provides SQLAlchemy engine builders for admin, app, and least-privilege reader roles,
+    along with a pool-safe transactional wrapper for PostgreSQL Row-Level Security (RLS).
+
+Responsibilities:
+    - Normalizes PostgreSQL connection URLs across `asyncpg`, `psycopg`, and `libpq` formats.
+    - Validates comma-separated RLS region tokens before passing them to PostgreSQL.
+    - Executes analytical callbacks inside explicit transactions using transaction-local
+      `set_config('app.allowed_regions', ..., true)` with immediate readback verification.
+
+Dependencies:
+    - `sqlalchemy.ext.asyncio` (`asyncpg`) and `app.core.config.Settings`.
+
+Integration:
+    Used by semantic API routes, indexer/linter CLIs, audit ledger tests, and RLS security
+    suites to guarantee zero cross-region leakage across pooled connections.
+"""
 
 from __future__ import annotations
 
@@ -21,9 +39,15 @@ def to_asyncpg_url(url: str) -> str:
 
 
 def to_psycopg_url(url: str) -> str:
-    """Normalize a PostgreSQL URL to use the synchronous psycopg driver."""
+    """Normalize a PostgreSQL URL to use the SQLAlchemy psycopg driver."""
     parsed = make_url(url)
     return parsed.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
+
+
+def to_libpq_url(url: str) -> str:
+    """Normalize a PostgreSQL URL to `postgresql://` for direct `psycopg.connect`."""
+    parsed = make_url(url)
+    return parsed.set(drivername="postgresql").render_as_string(hide_password=False)
 
 
 def normalize_allowed_regions(allowed_regions: str) -> str:
@@ -35,6 +59,16 @@ def normalize_allowed_regions(allowed_regions: str) -> str:
     return ",".join(parts)
 
 
+def _build_async_engine(url: str, *, pool_size: int, max_overflow: int) -> AsyncEngine:
+    """Construct an asyncpg SQLAlchemy engine with pre-ping enabled for pool health."""
+    return create_async_engine(
+        to_asyncpg_url(url),
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_pre_ping=True,
+    )
+
+
 def create_admin_engine(
     settings: Settings,
     *,
@@ -42,11 +76,10 @@ def create_admin_engine(
     max_overflow: int = 2,
 ) -> AsyncEngine:
     """Create an async engine for migrations, verification, and admin checks."""
-    return create_async_engine(
-        to_asyncpg_url(settings.resolved_database_admin_url),
+    return _build_async_engine(
+        settings.resolved_database_admin_url,
         pool_size=pool_size,
         max_overflow=max_overflow,
-        pool_pre_ping=True,
     )
 
 
@@ -57,11 +90,10 @@ def create_app_engine(
     max_overflow: int = 5,
 ) -> AsyncEngine:
     """Create an async engine bound to the sentinel_app runtime role."""
-    return create_async_engine(
-        to_asyncpg_url(settings.database_url),
+    return _build_async_engine(
+        settings.database_url,
         pool_size=pool_size,
         max_overflow=max_overflow,
-        pool_pre_ping=True,
     )
 
 
@@ -72,11 +104,10 @@ def create_reader_engine(
     max_overflow: int = 10,
 ) -> AsyncEngine:
     """Create an async engine bound to the least-privilege sentinel_reader role."""
-    return create_async_engine(
-        to_asyncpg_url(settings.database_uri),
+    return _build_async_engine(
+        settings.database_uri,
         pool_size=pool_size,
         max_overflow=max_overflow,
-        pool_pre_ping=True,
     )
 
 
@@ -89,10 +120,13 @@ async def run_in_rls_transaction[T](
     normalized = normalize_allowed_regions(allowed_regions)
     async with engine.connect() as conn:
         async with conn.begin():
+            # `is_local=true` scopes `app.allowed_regions` strictly to this transaction so
+            # pooled connections automatically reset to fail-closed NULL on return to the pool.
             await conn.execute(
                 text("SELECT set_config('app.allowed_regions', :regions, true)"),
                 {"regions": normalized},
             )
+            # Read back the setting inside the same transaction to fail closed on bind mismatch.
             active = await conn.scalar(
                 text("SELECT NULLIF(current_setting('app.allowed_regions', true), '')")
             )

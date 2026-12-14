@@ -1,4 +1,4 @@
-"""Unit tests for Phase 0 FastAPI health shell and strict dependency policy."""
+"""Unit tests for the FastAPI health shell, settings validation, and strict dependency policy."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ async def test_request_id_sanitization_rejects_unsafe_header(
     assert response.status_code == 200
     assert response.headers["x-request-id"] != bad_header
 
-    good_header = "req-phase0-check_01"
+    good_header = "req-health-check_01"
     ok_response = await async_client.get("/health", headers={"x-request-id": good_header})
     assert ok_response.headers["x-request-id"] == good_header
 

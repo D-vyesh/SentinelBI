@@ -1,9 +1,27 @@
-"""PyIceberg SQLite catalog exporter and DuckDB 2.0 iceberg_scan parity service."""
+"""PyIceberg SQLite catalog exporter and DuckDB 2.0 iceberg_scan parity service.
+
+Purpose:
+    Exports PostgreSQL `fact_sales` rows into a local Apache Iceberg table partitioned by
+    `(region_code, month(sale_date))` and verifies row-count parity via DuckDB 2.0.
+
+Responsibilities:
+    - Guards against RLS-masked empty exports by validating positive row count under explicit
+      transaction-local `app.allowed_regions` context before mutating the Iceberg catalog.
+    - Streams batches from a server-side PostgreSQL cursor into PyArrow tables and appends them
+      to the `retail.fact_sales` Iceberg table backed by `pyiceberg_catalog.db`.
+    - Normalizes file URI metadata paths across Windows and POSIX for DuckDB `iceberg_scan`.
+
+Dependencies:
+    - `duckdb`, `psycopg`, `pyarrow`, `pyiceberg`, `app.core.config`, and `app.db.session`.
+
+Integration:
+    Executed via CLI (`python -m app.lakehouse.sync_iceberg`) during warehouse seeding and
+    tested by `tests/integration/test_warehouse_rls_audit_iceberg.py`.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import duckdb
 import psycopg
@@ -23,7 +41,7 @@ from pyiceberg.types import (
 )
 
 from app.core.config import get_settings
-from app.db.session import to_psycopg_url
+from app.db.session import to_libpq_url
 
 _ICEBERG_SCHEMA = Schema(
     NestedField(1, "sale_id", LongType(), required=True),
@@ -100,9 +118,7 @@ def _connect_duckdb_iceberg() -> duckdb.DuckDBPyConnection:
 def sync_fact_sales_to_iceberg(batch_size: int = 100_000) -> dict[str, int | str]:
     """Export Postgres fact_sales into a region+month-partitioned PyIceberg table."""
     settings = get_settings()
-    admin_url = to_psycopg_url(settings.resolved_database_admin_url).replace(
-        "postgresql+psycopg://", "postgresql://"
-    )
+    admin_url = to_libpq_url(settings.resolved_database_admin_url)
 
     partition_spec = PartitionSpec(
         PartitionField(
@@ -125,6 +141,7 @@ def sync_fact_sales_to_iceberg(batch_size: int = 100_000) -> dict[str, int | str
 
     with psycopg.connect(admin_url) as pg_conn:
         with pg_conn.cursor() as check_cur:
+            # Explicit regional context ensures non-superuser jobs pass FORCE RLS policies.
             check_cur.execute(
                 "SELECT set_config('app.allowed_regions', 'APAC,EMEA,NA,LATAM', true)"
             )
@@ -182,10 +199,8 @@ def sync_fact_sales_to_iceberg(batch_size: int = 100_000) -> dict[str, int | str
                 if not rows:
                     break
                 pg_count += len(rows)
-                cols: list[list[Any]] = [[] for _ in range(14)]
-                for row in rows:
-                    for idx, val in enumerate(row):
-                        cols[idx].append(val)
+                # Transpose row tuples into columnar buffers in C via zip(*rows).
+                cols = zip(*rows, strict=True)
                 arrow_tbl = pa.Table.from_arrays(
                     [
                         pa.array(col, type=field.type)

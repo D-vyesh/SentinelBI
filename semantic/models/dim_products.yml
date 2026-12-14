@@ -1,0 +1,109 @@
+models:
+  - name: dim_products
+    description: >-
+      Enterprise retail product and SKU master catalog spanning Electronics, Apparel, Home & Living,
+      Beauty, and Footwear with brand, subcategory, standard unit cost, and catalog list price.
+    semantic_model:
+      enabled: true
+      name: products
+      config:
+        meta:
+          owner: merchandising-analytics
+          table_role: dimension
+          synonyms:
+            - product
+            - products
+            - item
+            - merchandise
+            - catalog
+            - SKU
+            - category
+            - brand
+            - electronics
+            - apparel
+            - footwear
+            - beauty
+            - home and living
+    columns:
+      - name: product_id
+        description: Surrogate integer primary key uniquely identifying each product in the warehouse.
+        entity:
+          type: primary
+          name: product
+          description: Primary product entity joined from fact_sales, fact_inventory, and price_promo_history.
+      - name: sku
+        description: Unique Stock Keeping Unit identifier formatted as SKU-0001 through SKU-0500.
+        entity:
+          type: unique
+          name: sku
+          description: Unique business SKU identifier.
+        dimension:
+          type: categorical
+          name: sku
+          description: Product SKU code (SKU- prefix).
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - sku
+              - SKU-
+              - SKU-0001
+              - SKU-0042
+              - item code
+              - product code
+              - stock keeping unit
+              - part number
+      - name: product_name
+        description: Commercial display name of the retail product combining brand, subcategory, and series.
+        dimension:
+          type: categorical
+          name: product_name
+          description: Product commercial title.
+      - name: category
+        description: Top-level merchandise category (Electronics, Apparel, Home & Living, Beauty, Footwear).
+        dimension:
+          type: categorical
+          name: category
+          description: Product department category.
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - category
+              - product category
+              - department
+              - electronics
+              - apparel
+              - home and living
+              - beauty
+              - footwear
+      - name: subcategory
+        description: Granular merchandise subcategory within a department (for example Audio, Wearables, Skincare, Running).
+        dimension:
+          type: categorical
+          name: subcategory
+          description: Product subcategory.
+      - name: brand
+        description: Merchandise brand label (Aether, Veloce, NordicCraft, Solstice, Kinetix, Lumina).
+        dimension:
+          type: categorical
+          name: brand
+          description: Product brand.
+      - name: unit_cost
+        description: Standard landed wholesale cost per unit in USD used to compute COGS and gross margin.
+        dimension:
+          type: categorical
+          name: unit_cost
+          description: Standard unit procurement cost in USD.
+      - name: list_price
+        description: Standard manufacturer suggested retail list price per unit in USD before promotions.
+        dimension:
+          type: categorical
+          name: list_price
+          description: Retail catalog list price in USD.
+      - name: is_active
+        description: Boolean indicator showing whether the SKU is currently active for sale.
+        dimension:
+          type: categorical
+          name: is_active
+          description: Active catalog status flag.

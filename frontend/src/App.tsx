@@ -1,3 +1,14 @@
+/**
+ * Purpose:
+ *   Renders the SentinelBI Executive Cockpit shell and inspectable BI answer card preview.
+ *
+ * Responsibilities:
+ *   - Displays the top governance header, four-tab inspectable answer card preview
+ *     (Visualization, Verified SQL, Reasoning Trace, Audit Receipt), and platform invariants.
+ *
+ * Dependencies:
+ *   - `EChartRenderer`, `lucide-react` icons, and `@/components/ui/*` primitives.
+ */
 import type { EChartsOption } from "echarts";
 import { ShieldCheck, Database, Activity, Sparkles } from "lucide-react";
 
@@ -17,7 +28,14 @@ const SAMPLE_OPTION: EChartsOption = {
   grid: { left: 48, right: 24, top: 24, bottom: 28 },
   xAxis: {
     type: "category",
-    data: ["Phase 0", "Phase 1", "Phase 2", "Phase 3", "Phase 4"],
+    data: [
+      "Warehouse & RLS",
+      "Audit Ledger",
+      "Semantic Layer",
+      "Hybrid Retriever",
+      "SQL Firewall",
+      "Agent Pipeline",
+    ],
   },
   yAxis: {
     type: "value",
@@ -26,13 +44,20 @@ const SAMPLE_OPTION: EChartsOption = {
   },
   series: [
     {
-      name: "Milestone Progress",
+      name: "Capability Readiness",
       type: "bar",
-      data: [100, 0, 0, 0, 0],
+      data: [100, 100, 100, 100, 0, 0],
       itemStyle: { color: "#1d4ed8", borderRadius: [4, 4, 0, 0] },
     },
   ],
 };
+
+const PLATFORM_INVARIANTS: ReadonlyArray<{ label: string; value: string }> = [
+  { label: "API Runtime", value: "FastAPI 0.135+" },
+  { label: "Warehouse", value: "Postgres 18 + pgvector" },
+  { label: "Semantic Cache", value: "Redis 8 + RedisVL" },
+  { label: "Lakehouse", value: "DuckDB 2.0 + PyIceberg" },
+];
 
 export function App(): React.ReactElement {
   return (
@@ -50,7 +75,7 @@ export function App(): React.ReactElement {
               </p>
             </div>
           </div>
-          <Badge variant="success">Phase 0 Scaffold Ready</Badge>
+          <Badge variant="success">Semantic Layer Live</Badge>
         </div>
       </header>
 
@@ -79,17 +104,17 @@ export function App(): React.ReactElement {
               </TabsContent>
               <TabsContent value="sql">
                 <pre className="rounded-md bg-muted p-4 text-xs">
-                  -- SQLGlot AST allowlist &amp; SARGable rewrites land in Phase 2
+                  -- SQLGlot AST allowlist &amp; SARGable rewrites are in progress
                 </pre>
               </TabsContent>
               <TabsContent value="trace">
                 <p className="text-sm text-muted-foreground">
-                  LangGraph StateGraph + FastAPI native SSE streaming land in Phase 3.
+                  LangGraph StateGraph + FastAPI native SSE streaming are planned.
                 </p>
               </TabsContent>
               <TabsContent value="audit">
                 <p className="text-sm text-muted-foreground">
-                  Tamper-evident HMAC-SHA256 ledger verification lands in Phase 1–2.
+                  Tamper-evident HMAC-SHA256 ledger is live; in-app verification is planned.
                 </p>
               </TabsContent>
             </Tabs>
@@ -102,28 +127,18 @@ export function App(): React.ReactElement {
               <Database className="h-4 w-4 text-primary" aria-hidden="true" />
               Platform Invariants
             </CardTitle>
-            <CardDescription>Verified Phase 0 baseline</CardDescription>
+            <CardDescription>Verified platform baseline</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3 text-sm">
-            <div className="flex items-center justify-between">
-              <span>API Runtime</span>
-              <Badge variant="outline">FastAPI 0.135+</Badge>
-            </div>
-            <div className="flex items-center justify-between">
-              <span>Warehouse</span>
-              <Badge variant="outline">Postgres 18 + pgvector</Badge>
-            </div>
-            <div className="flex items-center justify-between">
-              <span>Semantic Cache</span>
-              <Badge variant="outline">Redis 8 + RedisVL</Badge>
-            </div>
-            <div className="flex items-center justify-between">
-              <span>Lakehouse</span>
-              <Badge variant="outline">DuckDB 2.0 + PyIceberg</Badge>
-            </div>
+            {PLATFORM_INVARIANTS.map(({ label, value }) => (
+              <div key={label} className="flex items-center justify-between">
+                <span>{label}</span>
+                <Badge variant="outline">{value}</Badge>
+              </div>
+            ))}
             <div className="mt-4 flex items-center gap-2 rounded-md bg-muted p-3 text-xs text-muted-foreground">
               <Sparkles className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-              Ready for Phase 1 database schema, FORCE RLS, and warehouse seeding.
+              Warehouse, FORCE RLS, audit ledger, semantic layer, and hybrid retriever are live.
             </div>
           </CardContent>
         </Card>

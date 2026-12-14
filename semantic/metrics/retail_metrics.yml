@@ -1,0 +1,146 @@
+metrics:
+  - name: gross_margin_pct
+    label: Gross Margin %
+    description: >-
+      Percentage of net sales revenue retained as gross profit after deducting cost of goods sold
+      (COGS), computed as SUM(gross_margin) / NULLIF(SUM(net_revenue), 0) * 100.
+    type: ratio
+    numerator: gross_margin_amt
+    denominator: net_revenue
+    config:
+      meta:
+        is_governed_kpi: true
+        unit: percent
+        multiplier: 100.0
+        owner: finance-analytics
+        synonyms:
+          - gross_margin_pct
+          - gross margin percentage
+          - gross margin rate
+          - profit margin
+          - profitability
+          - how profitable
+          - margin %
+          - margin drop
+
+  - name: stockout_rate
+    label: Stockout Rate %
+    description: >-
+      Percentage of store-SKU inventory snapshots experiencing zero on-hand stock (out of stock),
+      computed as stockout_snapshot_count / NULLIF(inventory_snapshot_count, 0) * 100.
+    type: ratio
+    numerator: stockout_snapshot_count
+    denominator: inventory_snapshot_count
+    config:
+      meta:
+        is_governed_kpi: true
+        unit: percent
+        multiplier: 100.0
+        owner: supply-chain-analytics
+        synonyms:
+          - stockout_rate
+          - stockout_rate_pct
+          - stockout rate
+          - out of stock rate
+          - running out of stock
+          - inventory shortage rate
+          - shelf availability loss
+          - stockout spike
+
+  - name: avg_order_value
+    label: Average Order Value (USD)
+    description: >-
+      Mean recognized net revenue per distinct sales transaction (basket size), computed as
+      SUM(net_revenue) / NULLIF(COUNT(DISTINCT sale_id), 0).
+    type: ratio
+    numerator: net_revenue
+    denominator: order_count
+    config:
+      meta:
+        is_governed_kpi: true
+        unit: currency_usd
+        multiplier: 1.0
+        owner: finance-analytics
+        synonyms:
+          - avg_order_value
+          - average order value
+          - AOV
+          - average basket size
+          - basket value
+          - revenue per order
+          - ticket size
+          - average checkout spend
+
+  - name: promo_discount_rate
+    label: Promotional Discount Rate %
+    description: >-
+      Share of pre-discount gross sales revenue given away as promotional discounts and markdowns,
+      computed as SUM(discount_amount) / NULLIF(SUM(gross_revenue), 0) * 100.
+    type: ratio
+    numerator: discount_amount_total
+    denominator: gross_revenue_total
+    config:
+      meta:
+        is_governed_kpi: true
+        unit: percent
+        multiplier: 100.0
+        owner: pricing-finops
+        synonyms:
+          - promo_discount_rate
+          - promotional discount rate
+          - discount rate
+          - markdown rate
+          - promotional markdowns
+          - price erosion
+          - discount depth
+          - promo intensity
+
+  - name: yoy_revenue_growth
+    label: YoY Net Revenue Growth %
+    description: >-
+      Year-over-year percentage change in monthly recognized net revenue versus the same calendar
+      period one year prior, guarded by NULLIF(prior_year_net_revenue, 0).
+    type: derived
+    expr: "(current_net_revenue - prior_year_net_revenue) / NULLIF(prior_year_net_revenue, 0) * 100.0"
+    input_metrics:
+      - name: net_revenue
+        alias: current_net_revenue
+      - name: net_revenue
+        alias: prior_year_net_revenue
+        offset_window: "1 year"
+    config:
+      meta:
+        is_governed_kpi: true
+        unit: percent
+        owner: finance-analytics
+        synonyms:
+          - yoy_revenue_growth
+          - year over year revenue growth
+          - YoY sales growth
+          - annual sales growth
+          - annual revenue trajectory
+          - year-over-year growth rate
+          - top-line growth
+
+  - name: revenue_per_customer
+    label: Revenue per Active Customer (USD)
+    description: >-
+      Average recognized net revenue generated per unique transacting shopper (ARPU), computed as
+      SUM(net_revenue) / NULLIF(COUNT(DISTINCT customer_id), 0).
+    type: ratio
+    numerator: net_revenue
+    denominator: active_customer_count
+    config:
+      meta:
+        is_governed_kpi: true
+        unit: currency_usd
+        multiplier: 1.0
+        owner: customer-analytics
+        synonyms:
+          - revenue_per_customer
+          - revenue per customer
+          - average spend per active shopper
+          - spend per shopper
+          - ARPU
+          - customer monetization
+          - sales per buyer

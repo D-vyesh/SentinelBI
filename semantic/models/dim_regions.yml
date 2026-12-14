@@ -1,0 +1,75 @@
+models:
+  - name: dim_regions
+    description: >-
+      Operating geographic regions for SentinelBI global retail operations (APAC, EMEA, NA, LATAM),
+      providing canonical region names, reporting currency, and primary timezone metadata.
+    semantic_model:
+      enabled: true
+      name: regions
+      config:
+        meta:
+          owner: retail-data-engineering
+          table_role: dimension
+          synonyms:
+            - region
+            - regions
+            - geography
+            - territory
+            - APAC
+            - Asia
+            - Asia-Pacific
+            - EMEA
+            - Europe
+            - NA
+            - North America
+            - LATAM
+            - Latin America
+    columns:
+      - name: region_code
+        description: Canonical uppercase retail operating region identifier (APAC, EMEA, NA, LATAM) used as the Row-Level Security tenant key.
+        entity:
+          type: primary
+          name: region
+          description: Primary operating region entity linking stores, customers, promotions, sales, inventory, and anomaly alerts.
+        dimension:
+          type: categorical
+          name: region_code
+          description: Operating region code (APAC, EMEA, NA, LATAM).
+        config:
+          meta:
+            index_in_catalog: true
+            synonyms:
+              - region_code
+              - region code
+              - APAC
+              - EMEA
+              - NA
+              - LATAM
+              - Asia
+              - Europe
+              - North America
+              - Latin America
+      - name: region_name
+        description: Full human-readable operating region name (Asia-Pacific, Europe, Middle East & Africa, North America, Latin America).
+        dimension:
+          type: categorical
+          name: region_name
+          description: Human-readable geographic region name.
+        config:
+          meta:
+            synonyms:
+              - region name
+              - geography name
+              - territory name
+      - name: currency_code
+        description: Reporting ISO currency code standardized for regional financial reporting (USD).
+        dimension:
+          type: categorical
+          name: currency_code
+          description: ISO reporting currency code.
+      - name: timezone
+        description: Primary IANA timezone identifier for the regional headquarters.
+        dimension:
+          type: categorical
+          name: timezone
+          description: Regional headquarters IANA timezone.
