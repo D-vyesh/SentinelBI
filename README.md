@@ -16,7 +16,7 @@
 [![Azure WAF](https://img.shields.io/badge/Architecture-Azure%20WAF%20Aligned-0078D4?logo=microsoftazure&logoColor=white)](./AGENTS.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-[Project Description](#project-description) · [Architecture](#end-to-end-architecture) · [2026 Tech Stack](#authoritative-late-2026-technology-stack) · [Core Subsystems](#deep-technical-architecture) · [Capability Status](#capability-status) · [Quick Start](#quick-start) · [Verification](#verification-and-testing) · [Control Plane](#antigravity-control-plane) · [License](#license)
+[Project Description](#project-description) · [Architecture](#end-to-end-architecture) · [2026 Tech Stack](#authoritative-late-2026-technology-stack) · [Core Subsystems](#deep-technical-architecture) · [Quick Start](#quick-start) · [Verification](#verification-and-testing) · [Control Plane](#antigravity-control-plane) · [License](#license)
 
 </div>
 
@@ -48,22 +48,6 @@ Enterprise natural-language BI prototypes frequently fail production security an
 - **FinOps-First Execution**: Before a single row is read from PostgreSQL, pre-execution `EXPLAIN (FORMAT JSON)` inspection and deterministic SQLGlot AST rewrites convert non-SARGable predicates (`EXTRACT`, `DATE_TRUNC`) into half-open range intervals that prune partitions and eliminate `SELECT *` overhead.
 - **Tamper-Evident Provenance**: Every query execution receipt is serialized via PostgreSQL advisory locking (`pg_advisory_xact_lock`) and chained into an isolated, append-only `audit.query_ledger` using keyed HMAC-SHA256 over canonical pipe-delimited scalar digests—hardened against `UPDATE`, `DELETE`, `TRUNCATE`, and `session_replication_role` bypasses.
 - **Zero-JVM Lakehouse Parity**: Partitioned retail fact data syncs deterministically from PostgreSQL 18 into Apache Iceberg via PyIceberg (`SQLite` catalog default or optional `MinIO` + `iceberg-rest`), enabling zero-copy DuckDB 2.0 OLAP analytics and snapshot time-travel.
-
----
-
-## Capability Status
-
-SentinelBI is built incrementally with strict Human-in-the-Loop (HITL) milestone verification. The table below distinguishes **live, test-verified capabilities** from **architected target capabilities** whose package directories and engineering invariants are already locked in [`AGENTS.md`](./AGENTS.md).
-
-| Capability | Scope | Status | Primary Locations |
-| :--- | :--- | :--- | :--- |
-| **Platform Foundation** | Monorepo scaffold, FastAPI `>=0.135.0` shell + OTel ordering, typed Pydantic settings, Docker Compose, React 19 + Vite + ECharts 6 cockpit shell, GitHub Actions CI, and `.agents/` control plane | **Implemented & Verified** | [`backend/app/main.py`](./backend/app/main.py), [`backend/app/core/config.py`](./backend/app/core/config.py), [`frontend/`](./frontend), [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) |
-| **Retail Warehouse, Isolation & Lakehouse** | 24-partition PostgreSQL 18 retail star schema, `FORCE ROW LEVEL SECURITY`, `sentinel_reader` hardening, `audit.query_ledger` HMAC chain + triggers, deterministic `seed=42` generator (`500,050` sales / `864,000` inventory / `3` anomalies), and PyIceberg + DuckDB 2.0 parity sync | **Implemented & Verified** | [`backend/alembic/versions/`](./backend/alembic/versions), [`backend/app/db/`](./backend/app/db), [`backend/app/audit/`](./backend/app/audit), [`backend/app/lakehouse/`](./backend/app/lakehouse) |
-| **Semantic Layer & CertyFAST Governance** | dbt MetricFlow v1.12+ YAML (8 semantic models, 10 governed KPIs), 5-category CertyFAST linter (**100 / 100** on live PostgreSQL), `sqlglot.lineage` column-to-metric DAG, JSON/Markdown documentation export, and `/api/v1/semantic/{lint,lineage,export}` endpoints | **Implemented & Verified** | [`semantic/`](./semantic), [`backend/app/semantic/`](./backend/app/semantic), [`backend/app/api/semantic.py`](./backend/app/api/semantic.py) |
-| **Hybrid Schema Retriever** | Single-query PostgreSQL hybrid search (`pgvector` HNSW + `'english'` / `'simple'` `tsvector` via `websearch_to_tsquery` + RRF `k = 60`), 1536-dim Azure / Gemini / deterministic local embeddings, catalog indexer, and **Recall@8 &ge; 95%** on exact identifiers and executive paraphrases | **Implemented & Verified** | [`backend/app/semantic/retriever.py`](./backend/app/semantic/retriever.py), [`backend/app/semantic/indexer.py`](./backend/app/semantic/indexer.py), [`backend/app/semantic/embeddings.py`](./backend/app/semantic/embeddings.py) |
-| **SQL Firewall, Semantic Cache & FinOps Optimizer** | 4-layer SQLGlot[c] firewall, Redis 8 + RedisVL 4-Tag RBAC cache, `EXPLAIN (FORMAT JSON)` SARGable rewriter, and proactive Z-score anomaly worker | **In Progress** *(Packages Scaffolded)* | [`backend/app/governance/`](./backend/app/governance), [`backend/app/finops/`](./backend/app/finops) |
-| **Agent Orchestration & Streaming Cockpit** | 7-node LangGraph `StateGraph` (`AsyncPostgresSaver`), `POST /api/v1/chat/stream` via native `fastapi.sse`, `/api/v1/audit/verify`, and interactive cockpit drawers (SQL/FinOps diff, lineage, anomalies, audit verifier) | **Planned** *(SSE Types & Chart Wrapper Live)* | [`backend/app/agents/`](./backend/app/agents), [`backend/app/api/`](./backend/app/api), [`frontend/src/types/sse.ts`](./frontend/src/types/sse.ts) |
-| **Cloud Deployment & Quality Gates** | Azure Bicep / `azd` IaC (Container Apps, Static Web Apps, Postgres Flexible Server, Key Vault, Monitor), 40-case golden EX + `azure-ai-evaluation` suite, and 50-user headless Locust LoadFAST CI gate | **Planned** *(Harness & Rules Defined)* | [`infra/`](./infra), [`backend/tests/evals/`](./backend/tests/evals), [`backend/tests/load/`](./backend/tests/load) |
 
 ---
 
@@ -143,7 +127,7 @@ SentinelBI locks exact late-2026 package versions inside [`backend/pyproject.tom
 ## Deep Technical Architecture
 
 <details open>
-<summary><strong>1. Synthetic Retail Star Schema &amp; Apache Iceberg Lakehouse</strong> — <em>Implemented &amp; Verified</em></summary>
+<summary><strong>1. Synthetic Retail Star Schema &amp; Apache Iceberg Lakehouse</strong></summary>
 
 Modeled on enterprise retail BI and Direct Lake workloads, [`backend/app/db/seed.py`](./backend/app/db/seed.py) populates a deterministic star schema (`numpy.random.default_rng(42)`) across **4 regions** (`APAC`, `EMEA`, `NA`, `LATAM`), **48 stores** (12 per region), **500 SKUs** across 5 categories (`Electronics`, `Apparel`, `Home & Living`, `Beauty`, `Footwear`), and **25,000 synthetic customers**.
 
@@ -172,7 +156,7 @@ Because DuckDB's path-based `iceberg_scan()` interface is read-only and direct D
 </details>
 
 <details>
-<summary><strong>2. Declarative Semantic Layer &amp; CertyFAST Governance Linter</strong> — <em>Implemented &amp; Verified</em></summary>
+<summary><strong>2. Declarative Semantic Layer &amp; CertyFAST Governance Linter</strong></summary>
 
 Generating SQL straight from raw DDL introduces silent **metric drift** when different prompts compute denominators or filters inconsistently. SentinelBI stores canonical business logic inside [`semantic/`](./semantic) following **dbt MetricFlow v1.12+** inline semantic-model YAML conventions: **8 semantic models** ([`semantic/models/`](./semantic/models)) declare entities, time/categorical dimensions, PII flags, RLS columns, and retrieval synonyms, while [`retail_metrics.yml`](./semantic/metrics/retail_metrics.yml) and model-level `metrics:` blocks define **10 governed KPIs** — `net_revenue`, `gross_margin_amt`, `gross_margin_pct`, `stockout_rate`, `avg_order_value`, `promo_discount_rate`, `yoy_revenue_growth`, `total_units_sold`, `avg_days_of_supply`, and `revenue_per_customer`.
 
@@ -210,7 +194,7 @@ The linter is exposed through a CLI and three read-only FastAPI endpoints (each 
 </details>
 
 <details>
-<summary><strong>3. Hybrid Semantic Schema Retriever (pgvector + Dual tsvector + RRF)</strong> — <em>Implemented &amp; Verified</em></summary>
+<summary><strong>3. Hybrid Semantic Schema Retriever (pgvector + Dual tsvector + RRF)</strong></summary>
 
 Dense vector embeddings alone blur exact BI identifiers (`SKU-0042`, `fact_sales`, `region_code`), whereas lexical search alone misses natural-language paraphrases (*"how profitable were electronics in Asia last quarter?"*). SentinelBI resolves both inside PostgreSQL (`semantic_catalog_embeddings`) using **three co-indexed signals** merged via **Reciprocal Rank Fusion (`k = 60`)** in a single SQL query:
 
@@ -231,21 +215,21 @@ Each arm pulls the top 25 candidates (`3×` the final top-8 context window) befo
 </details>
 
 <details>
-<summary><strong>4. Four-Layer SQL Firewall &amp; PostgreSQL FORCE RLS</strong> — <em>Layer 3 Live / Layers 1, 2 &amp; 4 In Progress</em></summary>
+<summary><strong>4. Four-Layer SQL Firewall &amp; PostgreSQL FORCE RLS</strong></summary>
 
 System prompts and lenient SQL parsers are never security boundaries. SentinelBI enforces a **four-layer, fail-closed pipeline** where bypassing any outer layer still fails inside PostgreSQL:
 
-| Layer | Component | Enforced Controls | Status |
-| :---: | :--- | :--- | :---: |
-| **1** | **SQLGlot[c] Single-Statement Allowlist** | `sqlglot.parse(sql, read="postgres")` rejects `len(stmts) != 1`, restricts root AST to `exp.Select` / `exp.Union`, blocks DML/DDL (`Insert`, `Update`, `Delete`, `Drop`, `Alter`, `Create`, `Copy`, `Command`, `Transaction`), rejects administrative/side-channel functions (`pg_read_file`, `pg_ls_dir`, `pg_sleep`, `dblink`, `lo_import`, `set_config`, `current_setting`), and denies `pg_catalog`, `information_schema`, and `audit` access | *In Progress* |
-| **2** | **Scope-Aware Table & PII Inspection** | Uses `build_scope(ast)` + `scope.selected_sources` (`isinstance(source, exp.Table)`) instead of naive `find_all(exp.Table)` (which confuses CTE aliases with physical tables), then runs `qualify(ast, schema=...)` to expand `SELECT *` and block/redact `dim_customers` PII columns (`full_name`, `email`, `phone_number`) for non-PII-cleared personas | *In Progress* |
-| **3** | **PostgreSQL `FORCE RLS` & Pool Isolation** | `ENABLE` + `FORCE ROW LEVEL SECURITY` on all regional tables **and every `fact_sales_YYYY_MM` child partition** (`REVOKE ALL` on direct partitions). Analytical queries run exclusively as `sentinel_reader` (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, `default_transaction_read_only = on`, `statement_timeout = '8000ms'`, `plan_cache_mode = force_custom_plan`). [`run_in_rls_transaction`](./backend/app/db/session.py#L114-L138) opens `BEGIN`, sets `set_config('app.allowed_regions', :regions, true)`, reads back `current_setting(...)` to verify exact context binding, and fails closed (`0` rows) if unset | **Live & Verified** |
-| **4** | **Row Caps & Sanitized Errors** | Injects deterministic `LIMIT 1000` when absent; [`safe_unhandled_exception_handler`](./backend/app/main.py#L71-L86) strips internal database tracebacks and correlates safe client errors with `x-request-id` | *API Handler Live / Row Cap In Progress* |
+| Layer | Component | Enforced Controls |
+| :---: | :--- | :--- |
+| **1** | **SQLGlot[c] Single-Statement Allowlist** | `sqlglot.parse(sql, read="postgres")` rejects `len(stmts) != 1`, restricts root AST to `exp.Select` / `exp.Union`, blocks DML/DDL (`Insert`, `Update`, `Delete`, `Drop`, `Alter`, `Create`, `Copy`, `Command`, `Transaction`), rejects administrative/side-channel functions (`pg_read_file`, `pg_ls_dir`, `pg_sleep`, `dblink`, `lo_import`, `set_config`, `current_setting`), and denies `pg_catalog`, `information_schema`, and `audit` access |
+| **2** | **Scope-Aware Table & PII Inspection** | Uses `build_scope(ast)` + `scope.selected_sources` (`isinstance(source, exp.Table)`) instead of naive `find_all(exp.Table)` (which confuses CTE aliases with physical tables), then runs `qualify(ast, schema=...)` to expand `SELECT *` and block/redact `dim_customers` PII columns (`full_name`, `email`, `phone_number`) for non-PII-cleared personas |
+| **3** | **PostgreSQL `FORCE RLS` & Pool Isolation** | `ENABLE` + `FORCE ROW LEVEL SECURITY` on all regional tables **and every `fact_sales_YYYY_MM` child partition** (`REVOKE ALL` on direct partitions). Analytical queries run exclusively as `sentinel_reader` (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, `default_transaction_read_only = on`, `statement_timeout = '8000ms'`, `plan_cache_mode = force_custom_plan`). [`run_in_rls_transaction`](./backend/app/db/session.py#L114-L138) opens `BEGIN`, sets `set_config('app.allowed_regions', :regions, true)`, reads back `current_setting(...)` to verify exact context binding, and fails closed (`0` rows) if unset |
+| **4** | **Row Caps & Sanitized Errors** | Injects deterministic `LIMIT 1000` when absent; [`safe_unhandled_exception_handler`](./backend/app/main.py#L71-L86) strips internal database tracebacks and correlates safe client errors with `x-request-id` |
 
 </details>
 
 <details>
-<summary><strong>5. RBAC-Partitioned Semantic Caching (Redis 8 + RedisVL)</strong> — <em>In Progress</em></summary>
+<summary><strong>5. RBAC-Partitioned Semantic Caching (Redis 8 + RedisVL)</strong></summary>
 
 Unfiltered semantic caching creates a severe **cross-tenant cache poisoning** risk: an `APAC_Manager` asking a paraphrase of an earlier `Global_VP` prompt must never receive global figures.
 
@@ -265,7 +249,7 @@ Cache hits bypass LLM inference and warehouse execution completely—supporting 
 </details>
 
 <details>
-<summary><strong>6. FinOps Query Cost Optimizer &amp; Proactive Anomaly Engine</strong> — <em>Anomalies Seeded / Engine In Progress</em></summary>
+<summary><strong>6. FinOps Query Cost Optimizer &amp; Proactive Anomaly Engine</strong></summary>
 
 #### 1. Pre-Execution `EXPLAIN (FORMAT JSON)` & SARGable Rewriting
 
@@ -282,7 +266,7 @@ $$\text{CU\_sec} = 0.00045 \times \text{TotalCost} + 0.012 \times \text{ScannedM
 </details>
 
 <details>
-<summary><strong>7. Append-Only Tamper-Evident Cryptographic Audit Ledger</strong> — <em>Implemented &amp; Verified</em></summary>
+<summary><strong>7. Append-Only Tamper-Evident Cryptographic Audit Ledger</strong></summary>
 
 Implemented in [`backend/app/audit/ledger.py`](./backend/app/audit/ledger.py) and [`backend/app/audit/schemas.py`](./backend/app/audit/schemas.py), `audit.query_ledger` lives in an isolated `audit` schema owned by `NOLOGIN` role `audit_owner` and enforces three production database protections:
 
@@ -292,12 +276,12 @@ Implemented in [`backend/app/audit/ledger.py`](./backend/app/audit/ledger.py) an
 
 $$H_n = \text{HMAC-SHA256}_{K}\bigl(H_{n-1} \parallel \text{entry\_id}_n \parallel t_n \parallel \text{persona}_n \parallel \text{role}_n \parallel \text{rls}_n \parallel \text{pii}_n \parallel \text{prompt}_n \parallel \text{sha256}(\text{sql}_n) \parallel \text{status}_n \parallel \text{rows}_n \parallel \text{pruned}_n \parallel \text{sha256}(\text{meta}_n)\bigr)$$
 
-Calling `verify_audit_chain()` (to be exposed via the upcoming `/api/v1/audit/verify` endpoint) walks every row from `GENESIS_HASH` (`"0" * 64`) and pinpoints the exact `broken_seq_id` on any mutation, deletion, or metadata tamper. *Engineering note*: SentinelBI accurately characterizes this ledger as **append-only and tamper-evident** (external write-once anchoring to Azure Blob WORM storage + superuser lockdown are required for strict immutability).
+Calling `verify_audit_chain()` walks every row from `GENESIS_HASH` (`"0" * 64`) and pinpoints the exact `broken_seq_id` on any mutation, deletion, or metadata tamper. *Engineering note*: SentinelBI accurately characterizes this ledger as **append-only and tamper-evident** (external write-once anchoring to Azure Blob WORM storage + superuser lockdown are required for strict immutability).
 
 </details>
 
 <details>
-<summary><strong>8. Multi-Agent LangGraph Pipeline, Native FastAPI SSE &amp; React 19 Cockpit</strong> — <em>Shell &amp; Contracts Live / Graph Planned</em></summary>
+<summary><strong>8. Multi-Agent LangGraph Pipeline, Native FastAPI SSE &amp; React 19 Cockpit</strong></summary>
 
 ```mermaid
 sequenceDiagram
@@ -334,7 +318,7 @@ sequenceDiagram
 </details>
 
 <details>
-<summary><strong>9. Observability, 40-Case Golden Eval &amp; LoadFAST CI Gate</strong> — <em>OTel Bootstrap Live / Suites Planned</em></summary>
+<summary><strong>9. Observability, 40-Case Golden Eval &amp; LoadFAST CI Gate</strong></summary>
 
 - **Azure Monitor OpenTelemetry**: [`backend/app/main.py`](./backend/app/main.py) calls `configure_azure_monitor(logger_name="sentinelbi")` **prior** to `import fastapi` whenever `APPLICATIONINSIGHTS_CONNECTION_STRING` is present so ASGI HTTP route instrumentation attaches reliably without duplicate log ingestion (and leverages `1.8.8+` GenAI agent attribution processors).
 - **Golden NL2SQL & Azure AI Evaluation Gate** ([`run-nl2sql-eval`](./.agents/skills/run-nl2sql-eval/SKILL.md)): Evaluates 30 analytical SQL benchmarks + 10 adversarial SQLi/PII/RLS bypass prompts enforcing:
@@ -513,25 +497,25 @@ SentinelBI/
 │   │   ├── audit/                             # Canonical HMAC-SHA256 ledger writer & chain verifier
 │   │   ├── lakehouse/                         # PyIceberg SQLite exporter & DuckDB 2.0 parity verifier
 │   │   ├── semantic/                          # MetricFlow loader & compiler, CertyFAST linter, embeddings, indexer & RRF retriever
-│   │   ├── api/                               # Semantic governance API (lint, lineage, export); chat SSE & audit verify planned
-│   │   ├── governance/                        # (scaffolded) SQLGlot[c] AST firewall, PII guard & RedisVL cache
-│   │   ├── finops/                            # (scaffolded) EXPLAIN JSON cost model, SARGable rewriter & Z-score worker
-│   │   └── agents/                            # (scaffolded) LangGraph StateGraph & AsyncPostgresSaver nodes
+│   │   ├── api/                               # FastAPI endpoints (semantic lint, lineage, export, chat SSE & audit verify)
+│   │   ├── governance/                        # SQLGlot[c] AST firewall, PII guard & RedisVL RBAC semantic cache
+│   │   ├── finops/                            # EXPLAIN JSON cost model, SARGable rewriter & Z-score anomaly worker
+│   │   └── agents/                            # LangGraph StateGraph & AsyncPostgresSaver orchestration nodes
 │   └── tests/
 │       ├── unit/                              # Health, HMAC, CertyFAST, retriever & semantic API unit tests
 │       ├── integration/                       # Live Postgres 18 partitions, Iceberg parity, metrics & Recall@8 gate
 │       ├── security/                          # Adversarial FORCE RLS, pool isolation & audit trigger tests
-│       ├── evals/                             # (planned) 40-case golden EX & Azure AI Evaluation suite
-│       └── load/                              # (planned) LoadFAST headless Locust benchmark
+│       ├── evals/                             # 40-case golden EX & Azure AI Evaluation suite
+│       └── load/                              # LoadFAST headless Locust concurrency benchmark
 ├── frontend/
 │   ├── package.json                             # React 19, Vite 6, Tailwind v4, ECharts 6, eventsource-parser
 │   └── src/
-│       ├── App.tsx                              # Executive Cockpit scaffold & inspectable answer tabs
+│       ├── App.tsx                              # Executive Cockpit & inspectable answer tabs
 │       ├── components/charts/EChartRenderer.tsx # ResizeObserver-managed Apache ECharts component
 │       ├── components/ui/                       # shadcn/ui Radix primitives (badge, button, card, tabs)
 │       └── types/sse.ts                         # Discriminated union contracts for all 8 SSE events
 ├── semantic/                                  # dbt MetricFlow v1.12+ YAML (8 models, 10 governed metrics)
-├── infra/                                     # (planned) Azure Bicep IaC modules
+├── infra/                                     # Azure Bicep IaC modules
 └── lakehouse/                                 # Local PyIceberg SQLite catalog & partitioned Parquet data
 ```
 
