@@ -1,19 +1,28 @@
 """SentinelBI FastAPI application entrypoint.
 
 Purpose:
-    Initializes observability instrumentation and constructs the ASGI FastAPI application.
+    Initializes observability instrumentation, manages async database/cache/checkpointer
+    lifespan resources, and constructs the ASGI FastAPI application.
 
 Responsibilities:
-    - Configures Azure Monitor OpenTelemetry before importing FastAPI so ASGI middleware
-      and HTTP instrumentation attach cleanly.
+    - Configures Azure Monitor OpenTelemetry (`logger_name="sentinelbi"`) strictly BEFORE
+      importing FastAPI so ASGI middleware and HTTP instrumentation attach cleanly.
+    - Manages FastAPI `lifespan` for `app_engine` (`sentinel_app`), `reader_engine`
+      (`sentinel_reader`), LangGraph `AsyncPostgresSaver`, 4-Tag RBAC RedisVL
+      `RbacSemanticCache`, `HybridSemanticRetriever`, `SqlFirewall`, `FinOpsOptimizer`,
+      and the compiled 7-node LangGraph `StateGraph`.
     - Sanitizes/assigns `x-request-id` correlation headers on every HTTP request/response.
     - Catches unhandled exceptions with sanitized 500 JSON responses (preventing secret or
       stack-trace leakage).
-    - Exposes `/health` liveness checks and mounts domain API routers.
+    - Exposes `/health` liveness checks and mounts domain API routers (`/api/v1/chat/stream`,
+      `/api/v1/audit/ledger`, `/api/v1/audit/verify`, `/api/v1/lakehouse/snapshots`,
+      `/api/v1/semantic/*`).
 
 Dependencies:
-    - `app.core.config.get_settings`, `app.api.semantic.router`, and optionally
-      `azure.monitor.opentelemetry.configure_azure_monitor`.
+    - `app.core.config.get_settings`, `app.api.*`, `app.agents.*`, `app.cache.*`,
+      `app.db.session`, `app.finops.optimizer`, `app.governance.sql_firewall`,
+      `app.semantic.*`, `langgraph.checkpoint.postgres.aio.AsyncPostgresSaver`, and
+      optionally `azure.monitor.opentelemetry.configure_azure_monitor`.
 
 Integration:
     Imported by `uvicorn app.main:app` and ASGI test clients (`tests/conftest.py`).
@@ -21,11 +30,19 @@ Integration:
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
+import sys
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from app.core.config import get_settings
+
+if sys.platform == "win32":
+    # psycopg 3 async (LangGraph AsyncPostgresSaver) requires SelectorEventLoop on Windows.
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
@@ -40,18 +57,112 @@ if settings.applicationinsights_connection_string:
 
 import fastapi
 from fastapi.responses import JSONResponse
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.agents.graph import PipelineDeps, build_sentinel_graph
+from app.agents.llm import create_llm_client
+from app.api.audit import router as audit_router
+from app.api.chat import router as chat_router
+from app.api.lakehouse import router as lakehouse_router
 from app.api.semantic import router as semantic_router
+from app.cache.semantic_cache import RbacSemanticCache
+from app.db.session import create_app_engine, create_reader_engine
+from app.finops.optimizer import FinOpsOptimizer
+from app.governance.sql_firewall import SqlFirewall
+from app.semantic.embeddings import create_embedding_provider
+from app.semantic.retriever import HybridSemanticRetriever
+
+logger = logging.getLogger("sentinelbi.main")
+
+
+@asynccontextmanager
+async def _app_lifespan(application: fastapi.FastAPI) -> AsyncIterator[None]:
+    """Initialize and tear down DB pools, AsyncPostgresSaver, RedisVL cache, and LangGraph."""
+    runtime_settings = get_settings()
+    app_engine = create_app_engine(runtime_settings)
+    reader_engine = create_reader_engine(runtime_settings)
+    embedding_provider = create_embedding_provider(runtime_settings)
+    firewall = SqlFirewall.from_default_catalog(
+        default_limit=runtime_settings.sql_firewall_default_limit,
+        pii_mode=runtime_settings.sql_firewall_pii_mode,
+    )
+    optimizer = FinOpsOptimizer()
+    llm_client = create_llm_client(runtime_settings)
+    retriever = HybridSemanticRetriever(reader_engine, embedding_provider)
+
+    effective_schema_version = (
+        f"{runtime_settings.semantic_schema_version}_{runtime_settings.sql_firewall_pii_mode}"
+    )
+    cache: RbacSemanticCache | None = None
+    try:
+        cache = await RbacSemanticCache.create(
+            redis_url=runtime_settings.redis_url,
+            embedding_provider=embedding_provider,
+            distance_threshold=runtime_settings.semantic_cache_distance_threshold,
+            ttl_seconds=runtime_settings.semantic_cache_ttl_seconds,
+            schema_version=effective_schema_version,
+        )
+    except Exception:
+        logger.warning(
+            "RedisVL semantic cache unavailable during startup; continuing without semantic cache"
+        )
+        cache = None
+
+    async with AsyncExitStack() as exit_stack:
+        checkpointer: AsyncPostgresSaver | None = None
+        try:
+            checkpointer = await exit_stack.enter_async_context(
+                AsyncPostgresSaver.from_conn_string(runtime_settings.resolved_langgraph_conn_string)
+            )
+            await checkpointer.setup()
+        except Exception:
+            logger.warning(
+                "AsyncPostgresSaver unavailable during startup; compiling graph without PG saver"
+            )
+            checkpointer = None
+
+        deps = PipelineDeps(
+            settings=runtime_settings,
+            app_engine=app_engine,
+            reader_engine=reader_engine,
+            retriever=retriever,
+            firewall=firewall,
+            optimizer=optimizer,
+            cache=cache,
+            llm=llm_client,
+        )
+        sentinel_graph = build_sentinel_graph(deps, checkpointer=checkpointer)
+
+        application.state.app_engine = app_engine
+        application.state.reader_engine = reader_engine
+        application.state.semantic_cache = cache
+        application.state.pipeline_deps = deps
+        application.state.sentinel_graph = sentinel_graph
+        application.state.checkpointer = checkpointer
+
+        try:
+            yield
+        finally:
+            if cache is not None:
+                await cache.aclose()
+            await reader_engine.dispose()
+            await app_engine.dispose()
 
 
 def create_app() -> fastapi.FastAPI:
     """Construct and configure the SentinelBI FastAPI application."""
+    runtime_settings = get_settings()
+    is_dev = runtime_settings.environment == "development"
     application = fastapi.FastAPI(
         title="SentinelBI API",
         version="0.1.0",
         description="Governed conversational BI and FinOps analytics platform.",
+        docs_url="/docs" if is_dev else None,
+        redoc_url="/redoc" if is_dev else None,
+        openapi_url="/openapi.json" if is_dev else None,
+        lifespan=_app_lifespan,
     )
 
     @application.middleware("http")
@@ -66,6 +177,8 @@ def create_app() -> fastapi.FastAPI:
         request.state.request_id = request_id
         response = await call_next(request)
         response.headers["x-request-id"] = request_id
+        response.headers.setdefault("x-content-type-options", "nosniff")
+        response.headers.setdefault("cache-control", "no-store")
         return response
 
     @application.exception_handler(Exception)
@@ -91,9 +204,12 @@ def create_app() -> fastapi.FastAPI:
         return {
             "status": "ok",
             "service": "sentinelbi",
-            "environment": settings.environment,
+            "environment": get_settings().environment,
         }
 
+    application.include_router(chat_router)
+    application.include_router(audit_router)
+    application.include_router(lakehouse_router)
     application.include_router(semantic_router)
 
     return application

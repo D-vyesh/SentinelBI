@@ -23,12 +23,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import get_settings
 from app.db.session import create_reader_engine
+from app.governance.auth import require_authenticated_user
+from app.governance.personas import UserContext
 from app.semantic.linter import (
     CertyFastLinter,
     export_governance_json,
@@ -46,13 +49,24 @@ logger = logging.getLogger("sentinelbi.api.semantic")
 router = APIRouter(prefix="/api/v1/semantic", tags=["semantic"])
 
 
-async def _resolve_warehouse_catalog(*, live_db: bool) -> WarehouseCatalog:
+def _get_or_create_reader_engine(request: Request) -> tuple[AsyncEngine, bool]:
+    """Reuse lifespan-managed `reader_engine` when present, or open a short-lived fallback."""
+    existing = getattr(request.app.state, "reader_engine", None)
+    if existing is not None:
+        return existing, False
+    return create_reader_engine(get_settings(), pool_size=2, max_overflow=0), True
+
+
+async def _resolve_warehouse_catalog(
+    request: Request,
+    *,
+    live_db: bool,
+) -> WarehouseCatalog:
     """Load warehouse catalog from SQLAlchemy metadata or live read-only PostgreSQL."""
     if not live_db:
         return await asyncio.to_thread(build_catalog_from_sqlalchemy)
 
-    settings = get_settings()
-    reader_engine = create_reader_engine(settings, pool_size=2, max_overflow=0)
+    reader_engine, owned = _get_or_create_reader_engine(request)
     try:
         return await introspect_postgres_catalog(reader_engine)
     except Exception:
@@ -63,13 +77,14 @@ async def _resolve_warehouse_catalog(*, live_db: bool) -> WarehouseCatalog:
             detail="Live warehouse catalog introspection is temporarily unavailable.",
         ) from None
     finally:
-        await reader_engine.dispose()
+        if owned:
+            await reader_engine.dispose()
 
 
-async def _run_governance_report(*, live_db: bool) -> GovernanceReport:
+async def _run_governance_report(request: Request, *, live_db: bool) -> GovernanceReport:
     """Load semantic YAML specs and run CertyFAST linting off the async event loop."""
     settings = get_settings()
-    warehouse = await _resolve_warehouse_catalog(live_db=live_db)
+    warehouse = await _resolve_warehouse_catalog(request, live_db=live_db)
 
     def _lint_sync() -> GovernanceReport:
         registry, loader_findings = load_semantic_registry(settings.semantic_dir)
@@ -106,17 +121,21 @@ def _filter_lineage_for_metric(dag: LineageDAG, metric_name: str) -> LineageDAG:
 
 @router.get("/lint", response_model=GovernanceReport)
 async def lint_semantic_layer(
+    request: Request,
+    _principal: Annotated[UserContext, Depends(require_authenticated_user)],
     live_db: bool = Query(
         default=False,
         description="Introspect live PostgreSQL catalog via sentinel_reader when true.",
     ),
 ) -> GovernanceReport:
     """Run all five CertyFAST governance validation categories and return the health scorecard."""
-    return await _run_governance_report(live_db=live_db)
+    return await _run_governance_report(request, live_db=live_db)
 
 
 @router.get("/lineage", response_model=LineageDAG)
 async def get_semantic_lineage(
+    request: Request,
+    _principal: Annotated[UserContext, Depends(require_authenticated_user)],
     metric: str | None = Query(
         default=None,
         pattern=r"^[a-z][a-z0-9_]{0,63}$",
@@ -128,7 +147,7 @@ async def get_semantic_lineage(
     ),
 ) -> LineageDAG:
     """Return the sqlglot.lineage column-to-metric provenance DAG (all metrics or filtered)."""
-    report = await _run_governance_report(live_db=live_db)
+    report = await _run_governance_report(request, live_db=live_db)
     if metric is not None:
         return _filter_lineage_for_metric(report.lineage_dag, metric)
     return report.lineage_dag
@@ -136,6 +155,8 @@ async def get_semantic_lineage(
 
 @router.get("/export")
 async def export_semantic_docs(
+    request: Request,
+    _principal: Annotated[UserContext, Depends(require_authenticated_user)],
     export_format: Literal["markdown", "json"] = Query(
         default="markdown",
         alias="format",
@@ -147,7 +168,7 @@ async def export_semantic_docs(
     ),
 ) -> Response:
     """Export CertyFAST semantic governance documentation in Markdown or JSON format."""
-    report = await _run_governance_report(live_db=live_db)
+    report = await _run_governance_report(request, live_db=live_db)
     if export_format == "json":
         content = await asyncio.to_thread(export_governance_json, report)
         return Response(
