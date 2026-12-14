@@ -251,6 +251,11 @@ export function buildChartOptionForMode(
       typeof base.tooltip === "object" && base.tooltip && !Array.isArray(base.tooltip)
         ? (base.tooltip as Record<string, unknown>)
         : {};
+    const hasLegend =
+      typeof base.legend === "object" &&
+      base.legend !== null &&
+      !Array.isArray(base.legend) &&
+      (base.legend as Record<string, unknown>).show !== false;
     return {
       color: ENTERPRISE_PALETTE,
       textStyle: { fontFamily: CHART_FONT_FAMILY },
@@ -259,12 +264,23 @@ export function buildChartOptionForMode(
       title: {
         ...(typeof base.title === "object" && base.title ? base.title : {}),
         text: titleText,
+        top: 4,
+        left: 4,
         textStyle: TITLE_STYLE,
       },
+      ...(hasLegend
+        ? {
+            legend: {
+              ...(base.legend as Record<string, unknown>),
+              top: 32,
+              left: 4,
+            },
+          }
+        : {}),
       grid:
         typeof base.grid === "object" && base.grid
-          ? { containLabel: true, ...base.grid }
-          : { left: 52, right: 24, top: 44, bottom: 36, containLabel: true },
+          ? { containLabel: true, ...base.grid, top: hasLegend ? 68 : 48 }
+          : { left: 52, right: 24, top: hasLegend ? 68 : 48, bottom: 36, containLabel: true },
     } as EChartsOption;
   }
 
@@ -355,7 +371,7 @@ export function buildChartOptionForMode(
   return {
     color: ENTERPRISE_PALETTE,
     textStyle: { fontFamily: CHART_FONT_FAMILY },
-    title: { text: titleText, textStyle: TITLE_STYLE },
+    title: { text: titleText, top: 4, left: 4, textStyle: TITLE_STYLE },
     tooltip: {
       ...CHART_TOOLTIP_BASE,
       trigger: "axis",
@@ -366,7 +382,8 @@ export function buildChartOptionForMode(
     },
     legend: {
       show: yFields.length > 1,
-      top: 24,
+      top: 32,
+      left: 4,
       icon: "roundRect",
       itemWidth: 10,
       itemHeight: 10,
@@ -376,7 +393,7 @@ export function buildChartOptionForMode(
     grid: {
       left: 56,
       right: 24,
-      top: yFields.length > 1 ? 60 : 48,
+      top: yFields.length > 1 ? 68 : 48,
       bottom: 36,
       containLabel: true,
     },

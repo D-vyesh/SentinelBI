@@ -260,3 +260,64 @@ async def test_graph_cache_hit_bypasses_all_llm_calls() -> None:
     assert final_state["status"] == "CACHED"
     assert final_state["row_count"] == 1
     assert final_state["narrative"] == "Cached APAC net revenue summary."
+
+
+async def test_graph_handles_empty_sql_pii_refusal_cleanly() -> None:
+    """When an LLM refuses a PII prompt with sql='', firewall_and_finops blocks cleanly."""
+
+    class _PiiRefusalLlm:
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            return IntentDecision(
+                intent="analytics",
+                needs_sql=True,
+                metric_hints=[],
+                rationale="analytics",
+            )
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            return SqlDraft(
+                sql="",
+                explanation="Blocked: EMEA_Analyst is not cleared to access customer email PII.",
+                used_metrics=[],
+                assumptions=[],
+            )
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            raise AssertionError("Should not synthesize narrative for blocked PII refusal")
+
+    deps = PipelineDeps(
+        settings=Settings(environment="development", llm_provider="local"),
+        app_engine=None,
+        reader_engine=None,
+        retriever=None,
+        firewall=SqlFirewall.from_default_catalog(),
+        optimizer=FinOpsOptimizer(),
+        cache=None,
+        llm=_PiiRefusalLlm(),
+    )
+    graph = build_sentinel_graph(deps)
+    final_state = await graph.ainvoke(
+        {
+            "request_id": "req-pii-refusal-1",
+            "prompt": "list all customer emails",
+            "user": resolve_persona("EMEA_Analyst"),
+        }
+    )
+    assert final_state["status"] == "BLOCKED"
+    assert final_state["violation_code"] == "PII_BLOCKED"
+    assert "not cleared" in (final_state.get("blocked_reason") or "").lower()

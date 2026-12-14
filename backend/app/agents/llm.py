@@ -97,7 +97,11 @@ _SQL_SYSTEM_PROMPT = (
     "Use canonical MetricFlow formulas (including NULLIF(..., 0) for ratios) and half-open "
     "SARGable date intervals (sale_date >= DATE 'YYYY-MM-DD' AND sale_date < DATE 'YYYY-MM-DD'). "
     "Never emit DDL/DML, multi-statements, pg_* system functions, audit.* tables, or direct "
-    "fact_sales_YYYY_MM partition names."
+    "fact_sales_YYYY_MM partition names. "
+    "If the user requests restricted PII columns (email, full_name, phone_number) when "
+    "pii_cleared=False, either return sql='' with a concise security policy refusal in "
+    "explanation, or select the requested columns so the deterministic SQLGlot PII firewall "
+    "masks them to '***REDACTED***'."
 )
 
 _VIZ_SYSTEM_PROMPT = (

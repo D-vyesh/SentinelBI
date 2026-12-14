@@ -82,6 +82,7 @@ class AgentState(TypedDict, total=False):
     cache_hit: bool
     semantic_context: str
     draft_sql: str
+    draft_explanation: str
     validated_sql: str
     optimized_sql: str
     rewrites_applied: list[str]
@@ -429,11 +430,12 @@ def build_sentinel_graph(
                 "detail": draft.explanation[:160],
             },
         )
-        return {"draft_sql": draft.sql}
+        return {"draft_sql": draft.sql, "draft_explanation": draft.explanation}
 
     # Node 4: SQLGlot[c] Governance Firewall + FinOps SARGable Optimizer & EXPLAIN JSON
     async def firewall_and_finops(state: AgentState) -> dict[str, Any]:
         draft_sql = state.get("draft_sql", "")
+        draft_explanation = state.get("draft_explanation", "")
         user = state["user"]
         request_id = state.get("request_id", "")
 
@@ -445,6 +447,53 @@ def build_sentinel_graph(
                 "detail": "Validating SQL AST, PII policy, and FinOps EXPLAIN cost plan",
             },
         )
+
+        if not draft_sql.strip():
+            lower_ctx = f"{state.get('prompt', '')} {draft_explanation}".lower()
+            is_pii_refusal = (not user.pii_cleared) and any(
+                kw in lower_ctx for kw in ("email", "phone", "full_name", "pii", "contact")
+            )
+            code = "PII_BLOCKED" if is_pii_refusal else "POLICY_REFUSAL"
+            reason = (
+                draft_explanation.strip()
+                or "Query blocked by governance policy: restricted PII columns require clearance."
+            )
+            audit_sql_stub = f"-- BLOCKED ({code})"
+            entry_id_str, entry_hmac = await _record_audit_now(
+                deps,
+                user=user,
+                prompt=state["prompt"],
+                executed_sql=audit_sql_stub,
+                status="BLOCKED",
+                row_count=0,
+                subplans_removed=0,
+                request_id=request_id,
+                cache_hit=False,
+                retry_count=int(state.get("retry_count", 0)),
+                violation_code=code,
+                masked_count=0,
+            )
+            _emit(
+                "stage_update",
+                {"stage": "firewall_and_finops", "status": "blocked", "detail": reason},
+            )
+            _emit(
+                "error",
+                {"code": code, "message": reason, "request_id": request_id},
+            )
+            return {
+                "status": "BLOCKED",
+                "blocked_reason": reason,
+                "violation_code": code,
+                "optimized_sql": audit_sql_stub,
+                "validated_sql": "",
+                "masked_columns": [],
+                "subplans_removed": 0,
+                "estimated_cu_saved_pct": 0.0,
+                "audit_recorded": entry_id_str is not None,
+                "audit_entry_id": entry_id_str,
+                "audit_hmac": entry_hmac,
+            }
 
         verdict = await asyncio.to_thread(deps.firewall.validate_and_rewrite, draft_sql, user)
         if not verdict.allowed or verdict.validated_sql is None:

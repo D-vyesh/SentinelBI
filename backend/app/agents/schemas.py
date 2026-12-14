@@ -40,7 +40,7 @@ class SqlDraft(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    sql: str = Field(min_length=1)
+    sql: str
     explanation: str
     used_metrics: list[str] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)
