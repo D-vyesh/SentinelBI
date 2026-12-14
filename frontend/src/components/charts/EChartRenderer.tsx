@@ -1,37 +1,61 @@
 /**
  * Purpose:
- *   Reusable React 19 wrapper around Apache ECharts with automatic container resizing.
+ *   Reusable React 19 wrapper around Apache ECharts 6 with automatic container resizing
+ *   and imperative PNG export support.
  *
  * Responsibilities:
  *   - Initializes an ECharts instance on mount, binds a `ResizeObserver`, and disposes
  *     the instance cleanly on unmount.
  *   - Updates chart options via `notMerge: true` without re-creating the canvas instance.
- *
- * Dependencies:
- *   - `echarts` and `@/lib/utils.cn`.
+ *   - Exposes `getPngDataUrl()` via `useImperativeHandle` for high-DPI executive PNG export.
  */
-import { useEffect, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import * as echarts from "echarts";
 import type { EChartsOption } from "echarts";
 
 import { cn } from "@/lib/utils";
 
+export interface EChartRendererHandle {
+  getPngDataUrl: () => string | null;
+}
+
 export interface EChartRendererProps {
   option: EChartsOption;
   className?: string;
   height?: number | string;
+  ariaLabel?: string;
 }
 
-export function EChartRenderer({
-  option,
-  className,
-  height = 280,
-}: EChartRendererProps): React.ReactElement {
+export const EChartRenderer = forwardRef<
+  EChartRendererHandle,
+  EChartRendererProps
+>(function EChartRenderer(
+  {
+    option,
+    className,
+    height = 300,
+    ariaLabel = "SentinelBI interactive chart",
+  },
+  ref,
+): React.ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
 
-  // Separate mount/resize lifecycle from option updates so changing `option` never
-  // tears down and re-initializes the underlying ECharts canvas instance.
+  useImperativeHandle(
+    ref,
+    () => ({
+      getPngDataUrl: () => {
+        if (!chartRef.current) return null;
+        return chartRef.current.getDataURL({
+          type: "png",
+          pixelRatio: 2,
+          backgroundColor: "#ffffff",
+        });
+      },
+    }),
+    [],
+  );
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -61,7 +85,7 @@ export function EChartRenderer({
       className={cn("w-full", className)}
       style={{ height }}
       role="img"
-      aria-label="SentinelBI interactive chart"
+      aria-label={ariaLabel}
     />
   );
-}
+});

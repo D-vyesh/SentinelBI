@@ -72,3 +72,68 @@ export type SentinelSseEvent =
         cache_hit: boolean;
       };
     };
+
+export type StageStatus = "pending" | "running" | "completed" | "blocked";
+
+export interface LangGraphStageDefinition {
+  id: string;
+  label: string;
+  shortLabel: string;
+}
+
+export const LANGGRAPH_STAGES: readonly LangGraphStageDefinition[] = [
+  { id: "intent_and_cache", label: "Intent & RBAC Cache", shortLabel: "Cache" },
+  { id: "schema_pruner", label: "Hybrid Schema Pruner", shortLabel: "Schema" },
+  { id: "nl2sql_compiler", label: "NL2SQL Compiler", shortLabel: "Compile" },
+  {
+    id: "firewall_and_finops",
+    label: "SQL Firewall & FinOps",
+    shortLabel: "Firewall",
+  },
+  { id: "rls_executor", label: "FORCE RLS Executor", shortLabel: "RLS Run" },
+  {
+    id: "viz_and_narrative",
+    label: "Viz & Narrative",
+    shortLabel: "Synthesize",
+  },
+  { id: "audit_and_cache", label: "Audit & Cache Seal", shortLabel: "Audit" },
+] as const;
+
+export interface StageStateItem {
+  stage: string;
+  label: string;
+  shortLabel: string;
+  status: StageStatus;
+  detail?: string;
+  updatedAt?: string;
+}
+
+export interface ReasoningTraceEntry {
+  id: string;
+  timestamp: string;
+  stage: string;
+  status: StageStatus;
+  detail?: string;
+}
+
+export type SqlDiffData = Extract<
+  SentinelSseEvent,
+  { event: "sql_diff" }
+>["data"];
+export type DataRowsData = Extract<
+  SentinelSseEvent,
+  { event: "data_rows" }
+>["data"];
+export type ChartSpecData = Extract<
+  SentinelSseEvent,
+  { event: "chart_spec" }
+>["data"];
+export type AuditReceiptData = Extract<
+  SentinelSseEvent,
+  { event: "audit_receipt" }
+>["data"];
+export type StreamErrorData = Extract<
+  SentinelSseEvent,
+  { event: "error" }
+>["data"];
+
