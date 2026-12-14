@@ -78,6 +78,12 @@ PERSONA_REGISTRY: dict[str, UserContext] = {
         allowed_regions="EMEA",
         pii_cleared=False,
     ),
+    "EMEA_Analyst": UserContext(
+        persona="EMEA_Analyst",
+        role="regional_analyst",
+        allowed_regions="EMEA",
+        pii_cleared=False,
+    ),
     "NA_Manager": UserContext(
         persona="NA_Manager",
         role="regional_manager",
@@ -92,6 +98,12 @@ PERSONA_REGISTRY: dict[str, UserContext] = {
     ),
     "Compliance_Auditor": UserContext(
         persona="Compliance_Auditor",
+        role="auditor",
+        allowed_regions="APAC,EMEA,NA,LATAM",
+        pii_cleared=False,
+    ),
+    "Auditor_RO": UserContext(
+        persona="Auditor_RO",
         role="auditor",
         allowed_regions="APAC,EMEA,NA,LATAM",
         pii_cleared=False,
