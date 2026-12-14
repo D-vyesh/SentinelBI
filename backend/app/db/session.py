@@ -21,10 +21,11 @@ Integration:
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Awaitable, Callable
 
 from sqlalchemy import text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from app.core.config import Settings
@@ -32,21 +33,28 @@ from app.core.config import Settings
 _REGION_CODE_RE = re.compile(r"^[A-Z0-9_]{1,16}$")
 
 
+def _normalize_host(url: URL) -> URL:
+    """Avoid Windows 2s IPv6 ::1 fallback timeout when Docker binds IPv4 127.0.0.1."""
+    if sys.platform == "win32" and (url.host or "").lower() == "localhost":
+        return url.set(host="127.0.0.1")
+    return url
+
+
 def to_asyncpg_url(url: str) -> str:
     """Normalize a PostgreSQL URL to use the asyncpg driver."""
-    parsed = make_url(url)
+    parsed = _normalize_host(make_url(url))
     return parsed.set(drivername="postgresql+asyncpg").render_as_string(hide_password=False)
 
 
 def to_psycopg_url(url: str) -> str:
     """Normalize a PostgreSQL URL to use the SQLAlchemy psycopg driver."""
-    parsed = make_url(url)
+    parsed = _normalize_host(make_url(url))
     return parsed.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
 
 
 def to_libpq_url(url: str) -> str:
     """Normalize a PostgreSQL URL to `postgresql://` for direct `psycopg.connect`."""
-    parsed = make_url(url)
+    parsed = _normalize_host(make_url(url))
     return parsed.set(drivername="postgresql").render_as_string(hide_password=False)
 
 
@@ -86,8 +94,8 @@ def create_admin_engine(
 def create_app_engine(
     settings: Settings,
     *,
-    pool_size: int = 5,
-    max_overflow: int = 5,
+    pool_size: int = 10,
+    max_overflow: int = 10,
 ) -> AsyncEngine:
     """Create an async engine bound to the sentinel_app runtime role."""
     return _build_async_engine(

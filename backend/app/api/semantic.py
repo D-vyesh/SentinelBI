@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -81,16 +82,58 @@ async def _resolve_warehouse_catalog(
             await reader_engine.dispose()
 
 
+_STATIC_REPORT_CACHE: dict[tuple[str, int], GovernanceReport] = {}
+
+
+def _semantic_dir_mtime_ns(semantic_dir: Path) -> int:
+    """Return latest modification timestamp across semantic YAML files for safe caching."""
+    latest = 0
+    if semantic_dir.is_dir():
+        for path in semantic_dir.rglob("*.yml"):
+            try:
+                latest = max(latest, path.stat().st_mtime_ns)
+            except OSError:
+                continue
+    return latest
+
+
+async def prewarm_static_governance_report(semantic_dir: Path) -> None:
+    """Populate the in-memory static CertyFAST report cache during worker startup."""
+    mtime_ns = await asyncio.to_thread(_semantic_dir_mtime_ns, semantic_dir)
+    cache_key = (str(semantic_dir), mtime_ns)
+    if cache_key in _STATIC_REPORT_CACHE:
+        return
+
+    def _build_sync() -> GovernanceReport:
+        warehouse = build_catalog_from_sqlalchemy()
+        registry, loader_findings = load_semantic_registry(semantic_dir)
+        return CertyFastLinter().lint(registry, warehouse, loader_findings=loader_findings)
+
+    report = await asyncio.to_thread(_build_sync)
+    _STATIC_REPORT_CACHE[cache_key] = report
+
+
 async def _run_governance_report(request: Request, *, live_db: bool) -> GovernanceReport:
     """Load semantic YAML specs and run CertyFAST linting off the async event loop."""
     settings = get_settings()
+    if not live_db:
+        mtime_ns = await asyncio.to_thread(_semantic_dir_mtime_ns, settings.semantic_dir)
+        cache_key = (str(settings.semantic_dir), mtime_ns)
+        cached = _STATIC_REPORT_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
     warehouse = await _resolve_warehouse_catalog(request, live_db=live_db)
 
     def _lint_sync() -> GovernanceReport:
         registry, loader_findings = load_semantic_registry(settings.semantic_dir)
         return CertyFastLinter().lint(registry, warehouse, loader_findings=loader_findings)
 
-    return await asyncio.to_thread(_lint_sync)
+    report = await asyncio.to_thread(_lint_sync)
+    if not live_db:
+        _STATIC_REPORT_CACHE.clear()
+        _STATIC_REPORT_CACHE[cache_key] = report
+    return report
 
 
 def _filter_lineage_for_metric(dag: LineageDAG, metric_name: str) -> LineageDAG:

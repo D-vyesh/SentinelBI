@@ -27,7 +27,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import sys
 from typing import Any
+from urllib.parse import urlparse, urlunparse
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from redisvl.extensions.cache.llm import SemanticCache
@@ -64,6 +66,7 @@ class CachedBiPayload(BaseModel):
 
     original_sql: str
     optimized_sql: str
+    intent: str = "analytics"
     subplans_removed: int = 0
     estimated_cu_saved_pct: float = 0.0
     rewrites_applied: list[str] = Field(default_factory=list)
@@ -163,12 +166,18 @@ class RbacSemanticCache:
         overwrite: bool = False,
     ) -> RbacSemanticCache:
         """Create and verify the RedisVL index off the async event loop."""
+        normalized_redis_url = redis_url
+        if sys.platform == "win32":
+            parsed = urlparse(redis_url)
+            if (parsed.hostname or "").lower() == "localhost":
+                netloc = parsed.netloc.replace("localhost", "127.0.0.1", 1)
+                normalized_redis_url = urlunparse(parsed._replace(netloc=netloc))
         vectorizer = _make_custom_vectorizer(embedding_provider)
 
         def _init_sync() -> SemanticCache:
             return AsyncSemanticCache(
                 name=name,
-                redis_url=redis_url,
+                redis_url=normalized_redis_url,
                 distance_threshold=distance_threshold,
                 ttl=ttl_seconds,
                 vectorizer=vectorizer,

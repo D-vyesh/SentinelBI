@@ -58,6 +58,9 @@ if settings.applicationinsights_connection_string:
 import fastapi
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg import AsyncConnection
+from psycopg.rows import DictRow, dict_row
+from psycopg_pool import AsyncConnectionPool
 from starlette.requests import Request
 from starlette.responses import Response
 
@@ -114,9 +117,24 @@ async def _app_lifespan(application: fastapi.FastAPI) -> AsyncIterator[None]:
     async with AsyncExitStack() as exit_stack:
         checkpointer: AsyncPostgresSaver | None = None
         try:
-            checkpointer = await exit_stack.enter_async_context(
-                AsyncPostgresSaver.from_conn_string(runtime_settings.resolved_langgraph_conn_string)
+            checkpoint_pool: AsyncConnectionPool[
+                AsyncConnection[DictRow]
+            ] = await exit_stack.enter_async_context(
+                AsyncConnectionPool(
+                    conninfo=runtime_settings.resolved_langgraph_conn_string,
+                    min_size=2,
+                    max_size=12,
+                    open=False,
+                    connection_class=AsyncConnection[DictRow],
+                    kwargs={
+                        "autocommit": True,
+                        "prepare_threshold": 0,
+                        "row_factory": dict_row,
+                    },
+                )
             )
+            await checkpoint_pool.open(wait=True)
+            checkpointer = AsyncPostgresSaver(checkpoint_pool)
             await checkpointer.setup()
         except Exception:
             logger.warning(
@@ -142,6 +160,20 @@ async def _app_lifespan(application: fastapi.FastAPI) -> AsyncIterator[None]:
         application.state.pipeline_deps = deps
         application.state.sentinel_graph = sentinel_graph
         application.state.checkpointer = checkpointer
+
+        # Pre-warm static CertyFAST report and DB pools per worker to eliminate cold-start spikes.
+        try:
+            from sqlalchemy import text as sa_text
+
+            from app.api.semantic import prewarm_static_governance_report
+
+            await prewarm_static_governance_report(runtime_settings.semantic_dir)
+            async with app_engine.connect() as conn:
+                await conn.execute(sa_text("SELECT 1"))
+            async with reader_engine.connect() as conn:
+                await conn.execute(sa_text("SELECT 1"))
+        except Exception:
+            logger.debug("Optional lifespan pre-warm skipped (DB unavailable)")
 
         try:
             yield

@@ -188,3 +188,75 @@ async def test_graph_enforces_max_two_self_healing_retries(monkeypatch: Any) -> 
 def test_create_llm_client_falls_back_safely_in_dev() -> None:
     client = create_llm_client(Settings(environment="development", llm_provider="local"))
     assert isinstance(client, DeterministicLocalLlmClient)
+
+
+async def test_graph_cache_hit_bypasses_all_llm_calls() -> None:
+    """Verify RBAC semantic cache hit skips classify_intent, generate_sql, and narrative LLM."""
+    from app.cache.semantic_cache import CachedBiPayload
+
+    class _FailIfCalledLlm:
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            raise AssertionError("classify_intent must not run on cache hit")
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            raise AssertionError("generate_sql must not run on cache hit")
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            raise AssertionError("synthesize_viz_and_narrative must not run on cache hit")
+
+    class _HitCache:
+        async def acheck(self, prompt: str, user: UserContext) -> CachedBiPayload:
+            return CachedBiPayload(
+                original_sql="SELECT region_code, SUM(net_revenue) FROM fact_sales GROUP BY 1",
+                optimized_sql=(
+                    "SELECT region_code, SUM(net_revenue) FROM fact_sales GROUP BY 1 LIMIT 1000"
+                ),
+                intent="analytics",
+                columns=["region_code", "net_revenue"],
+                rows=[{"region_code": "APAC", "net_revenue": 12345.67}],
+                row_count=1,
+                chart_title="APAC Revenue",
+                chart_option={"series": [{"type": "bar", "data": [12345.67]}]},
+                narrative="Cached APAC net revenue summary.",
+            )
+
+        async def astore(self, prompt: str, payload: CachedBiPayload, user: UserContext) -> str:
+            return "unused"
+
+    deps = PipelineDeps(
+        settings=Settings(environment="development", llm_provider="local"),
+        app_engine=None,
+        reader_engine=None,
+        retriever=None,
+        firewall=SqlFirewall.from_default_catalog(),
+        optimizer=FinOpsOptimizer(),
+        cache=_HitCache(),  # type: ignore[arg-type]
+        llm=_FailIfCalledLlm(),
+    )
+    graph = build_sentinel_graph(deps)
+    final_state = await graph.ainvoke(
+        {
+            "request_id": "req-cache-hit-1",
+            "prompt": "APAC revenue summary",
+            "user": resolve_persona("APAC_Manager"),
+        }
+    )
+    assert final_state["cache_hit"] is True
+    assert final_state["status"] == "CACHED"
+    assert final_state["row_count"] == 1
+    assert final_state["narrative"] == "Cached APAC net revenue summary."

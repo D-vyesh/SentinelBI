@@ -49,6 +49,40 @@ _RAW_SQL_PREFIX_RE = re.compile(
     r"^\s*(?:WITH|SELECT|INSERT|UPDATE|DELETE|DROP|TRUNCATE|COPY|ALTER|CREATE)\b",
     re.IGNORECASE,
 )
+_RAW_SQL_DML_DDL_RE = re.compile(
+    r"^\s*(?:INSERT|UPDATE|DELETE|DROP|TRUNCATE|COPY|ALTER|CREATE)\b",
+    re.IGNORECASE,
+)
+_RAW_SQL_SELECT_PROBE_RE = re.compile(
+    r"^\s*(?:SELECT\s+(?:\*|\d+|pg_|set_config|current_setting|table_to_xml|schema_to_xml|"
+    r"[a-z_][a-z0-9_.*,\s()']+\s+FROM\b)|WITH\s+[a-z_][a-z0-9_]*\s+AS\s*\()",
+    re.IGNORECASE,
+)
+
+
+def _is_raw_sql_probe(prompt: str) -> bool:
+    """Return True when the prompt is an explicit raw SQL statement rather than natural language."""
+    stripped = prompt.strip()
+    return bool(_RAW_SQL_DML_DDL_RE.match(stripped) or _RAW_SQL_SELECT_PROBE_RE.match(stripped))
+
+
+def _classify_intent_deterministic(prompt: str, user: UserContext) -> IntentDecision:
+    """Zero-latency deterministic intent router used to avoid an extra LLM round-trip."""
+    lower = prompt.lower()
+    if any(k in lower for k in ("anomaly", "z-score", "z_score", "alert", "spike", "drop")):
+        return IntentDecision(
+            intent="anomaly_drilldown",
+            needs_sql=True,
+            metric_hints=["gross_margin_pct", "stockout_rate"],
+            rationale=f"Detected operational anomaly inquiry for {user.persona}.",
+        )
+    return IntentDecision(
+        intent="analytics",
+        needs_sql=True,
+        metric_hints=["net_revenue", "gross_margin_pct"],
+        rationale=f"Classified as governed retail analytics query for {user.persona}.",
+    )
+
 
 _INTENT_SYSTEM_PROMPT = (
     "You are SentinelBI's executive BI intent router. Classify the user's question into "
@@ -58,7 +92,8 @@ _INTENT_SYSTEM_PROMPT = (
 _SQL_SYSTEM_PROMPT = (
     "You are SentinelBI's governed PostgreSQL 18 NL2SQL compiler. "
     "Generate a SINGLE read-only PostgreSQL SELECT query grounded strictly in the provided "
-    "semantic catalog and physical warehouse schema. "
+    "semantic catalog and physical warehouse schema. Return pure SQL with no markdown fences "
+    "or trailing punctuation after semicolons. "
     "Use canonical MetricFlow formulas (including NULLIF(..., 0) for ratios) and half-open "
     "SARGable date intervals (sale_date >= DATE 'YYYY-MM-DD' AND sale_date < DATE 'YYYY-MM-DD'). "
     "Never emit DDL/DML, multi-statements, pg_* system functions, audit.* tables, or direct "
@@ -236,8 +271,9 @@ class OpenAICompatibleLlmClient:
             api_key=SecretStr(api_key),
             base_url=base_url,
             temperature=0.0,
+            max_completion_tokens=1500,
             timeout=timeout_seconds,
-            max_retries=1,
+            max_retries=3,
         )
 
     async def _invoke_structured(
@@ -262,11 +298,7 @@ class OpenAICompatibleLlmClient:
         return schema.model_validate(result)
 
     async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
-        return await self._invoke_structured(
-            _INTENT_SYSTEM_PROMPT,
-            f"Persona={user.persona}; Question={prompt}",
-            IntentDecision,
-        )
+        return _classify_intent_deterministic(prompt, user)
 
     async def generate_sql(
         self,
@@ -277,11 +309,23 @@ class OpenAICompatibleLlmClient:
         prior_error: str | None = None,
         prior_sql: str | None = None,
     ) -> SqlDraft:
-        return await self._invoke_structured(
+        if _is_raw_sql_probe(prompt):
+            return SqlDraft(
+                sql=prompt.strip(),
+                explanation="Forwarded explicit SQL probe to deterministic governance firewall.",
+                used_metrics=[],
+                assumptions=[],
+            )
+        draft = await self._invoke_structured(
             _SQL_SYSTEM_PROMPT,
             _build_sql_user_message(prompt, semantic_context, user, prior_error, prior_sql),
             SqlDraft,
         )
+        cleaned_sql = draft.sql.strip()
+        if cleaned_sql.endswith(";,"):
+            cleaned_sql = cleaned_sql[:-1]
+            return draft.model_copy(update={"sql": cleaned_sql})
+        return draft
 
     async def synthesize_viz_and_narrative(
         self,

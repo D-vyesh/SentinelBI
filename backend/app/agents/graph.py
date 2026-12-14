@@ -245,7 +245,6 @@ def build_sentinel_graph(
             },
         )
 
-        intent_res = await deps.llm.classify_intent(prompt, user)
         cached: CachedBiPayload | None = None
         if deps.cache is not None:
             try:
@@ -304,7 +303,7 @@ def build_sentinel_graph(
                 _emit("token", {"text": chunk})
 
             return {
-                "intent": intent_res.intent,
+                "intent": cached.intent,
                 "cache_hit": True,
                 "draft_sql": cached.original_sql,
                 "validated_sql": cached.original_sql,
@@ -328,6 +327,8 @@ def build_sentinel_graph(
                 "audit_entry_id": entry_id_str,
                 "audit_hmac": entry_hmac,
             }
+
+        intent_res = await deps.llm.classify_intent(prompt, user)
 
         _emit(
             "stage_update",
@@ -445,7 +446,7 @@ def build_sentinel_graph(
             },
         )
 
-        verdict = deps.firewall.validate_and_rewrite(draft_sql, user)
+        verdict = await asyncio.to_thread(deps.firewall.validate_and_rewrite, draft_sql, user)
         if not verdict.allowed or verdict.validated_sql is None:
             reason = verdict.blocked_reason or "Query rejected by SQL governance firewall."
             code = verdict.violation_code or "FIREWALL_BLOCKED"
@@ -496,9 +497,13 @@ def build_sentinel_graph(
             # If EXPLAIN fails on syntax/type error, keep rewritten SQL so rls_executor can
             # drive the bounded self-healing loop cleanly.
             logger.debug("Pre-execution EXPLAIN deferred to execution self-heal: %s", exc)
-            opt_sql, rewrites = deps.optimizer.rewrite_sql(verdict.validated_sql)
+            opt_sql, rewrites = await asyncio.to_thread(
+                deps.optimizer.rewrite_sql, verdict.validated_sql
+            )
             if opt_sql != verdict.validated_sql:
-                post_check = deps.firewall.validate_and_rewrite(opt_sql, user)
+                post_check = await asyncio.to_thread(
+                    deps.firewall.validate_and_rewrite, opt_sql, user
+                )
                 if not post_check.allowed or post_check.validated_sql is None:
                     opt_sql = verdict.validated_sql
                     rewrites = []
@@ -529,7 +534,9 @@ def build_sentinel_graph(
         safe_optimized_sql = finops.optimized_sql
         applied_rewrites = finops.rewrites_applied
         if safe_optimized_sql != verdict.validated_sql:
-            post_verdict = deps.firewall.validate_and_rewrite(safe_optimized_sql, user)
+            post_verdict = await asyncio.to_thread(
+                deps.firewall.validate_and_rewrite, safe_optimized_sql, user
+            )
             if not post_verdict.allowed or post_verdict.validated_sql is None:
                 logger.warning(
                     "Post-rewrite firewall check rejected optimized SQL; reverting to validated SQL"
@@ -851,6 +858,7 @@ def build_sentinel_graph(
                 payload = CachedBiPayload(
                     original_sql=state.get("validated_sql") or state.get("draft_sql") or "",
                     optimized_sql=executed_sql,
+                    intent=state.get("intent", "analytics"),
                     subplans_removed=subplans_removed,
                     estimated_cu_saved_pct=float(state.get("estimated_cu_saved_pct", 0.0)),
                     rewrites_applied=list(state.get("rewrites_applied", [])),

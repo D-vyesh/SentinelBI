@@ -1,10 +1,20 @@
 /**
  * Purpose:
- *   Live 7-Node LangGraph Stage Stepper rendering `pending`, `running`,
- *   `completed`, and `blocked` execution statuses with hover/detail context.
+ *   Live 7-node LangGraph "chain of custody" track rendering `pending`, `running`,
+ *   `completed`, and `blocked` execution statuses. The final audit checkpoint turns
+ *   brass once the run is sealed in the ledger.
+ *
+ * Responsive:
+ *   - ≥ sm: every checkpoint shows its short label.
+ *   - < sm: labels collapse to dots; the active checkpoint is captioned below.
+ *
+ * A checkpoint still marked `running` after the stream has closed (network error,
+ * user stop, upstream failure) is displayed as "halted" — a presentation-only
+ * state; the store's stage data is left untouched.
  */
-import { CheckCircle2, Circle, Loader2, ShieldAlert } from "lucide-react";
+import { Check, CircleSlash, Fingerprint, Loader2, ShieldAlert } from "lucide-react";
 
+import { STAGE_GUIDE } from "@/components/copilot/pipeline";
 import { cn } from "@/lib/utils";
 import type { StageStateItem, StageStatus } from "@/types/sse";
 
@@ -13,129 +23,192 @@ interface StageStepperProps {
   isStreaming: boolean;
 }
 
-function getStatusStyles(status: StageStatus): {
-  ring: string;
-  text: string;
-  connector: string;
-} {
+const AUDIT_STAGE_ID = "audit_and_cache";
+
+type DisplayStatus = StageStatus | "halted";
+
+function toDisplayStatus(status: StageStatus, isStreaming: boolean): DisplayStatus {
+  return status === "running" && !isStreaming ? "halted" : status;
+}
+
+function nodeClasses(status: DisplayStatus, isSeal: boolean): string {
   switch (status) {
     case "completed":
-      return {
-        ring: "border-emerald-300 bg-emerald-50 text-emerald-700",
-        text: "text-emerald-800",
-        connector: "bg-emerald-300",
-      };
+      return isSeal
+        ? "border-transparent bg-gradient-to-br from-[#d2a35a] to-[#9a6a22] text-white shadow-[0_0_0_4px_rgb(168_116_42/0.14),inset_0_1px_0_rgb(255_255_255/0.35)]"
+        : "border-transparent bg-gradient-to-br from-[#16a196] to-verdigris text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.3)]";
     case "running":
-      return {
-        ring: "border-sky-400 bg-sky-50 text-sky-700",
-        text: "text-sky-900 font-semibold",
-        connector: "bg-sky-300",
-      };
+      return "border-verdigris bg-surface text-verdigris animate-pulse-ring";
     case "blocked":
-      return {
-        ring: "border-rose-300 bg-rose-50 text-rose-700",
-        text: "text-rose-800 font-semibold",
-        connector: "bg-rose-300",
-      };
+      return "border-transparent bg-danger text-white shadow-[0_0_0_4px_rgb(194_51_77/0.14)]";
+    case "halted":
+      return "border-warning/70 bg-warning-soft text-warning-ink";
     case "pending":
     default:
-      return {
-        ring: "border-border bg-muted/60 text-muted-foreground",
-        text: "text-muted-foreground",
-        connector: "bg-border",
-      };
+      return "border-line-strong bg-surface text-ink-4";
   }
 }
 
-function StageIcon({
+function NodeIcon({
   status,
-  isStreaming,
+  isSeal,
 }: {
-  status: StageStatus;
-  isStreaming: boolean;
+  status: DisplayStatus;
+  isSeal: boolean;
 }): React.ReactElement {
   switch (status) {
     case "completed":
-      return <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />;
-    case "running":
-      return (
-        <Loader2
-          className={cn("h-3.5 w-3.5", isStreaming && "animate-spin")}
-          aria-hidden="true"
-        />
+      return isSeal ? (
+        <Fingerprint className="size-3.5" aria-hidden="true" />
+      ) : (
+        <Check className="size-3.5" strokeWidth={2.75} aria-hidden="true" />
       );
+    case "running":
+      return <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />;
     case "blocked":
-      return <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />;
+      return <ShieldAlert className="size-3.5" aria-hidden="true" />;
+    case "halted":
+      return <CircleSlash className="size-3.5" aria-hidden="true" />;
     case "pending":
     default:
-      return <Circle className="h-3 w-3" aria-hidden="true" />;
+      return <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />;
   }
 }
+
+const STATUS_TEXT: Record<DisplayStatus, string> = {
+  pending: "Waiting",
+  running: "In progress",
+  completed: "Passed",
+  blocked: "Blocked",
+  halted: "Stopped before finishing",
+};
 
 export function StageStepper({
   stages,
   isStreaming,
 }: StageStepperProps): React.ReactElement {
-  const activeDetail =
-    stages.find((s) => s.status === "running")?.detail ??
-    stages.find((s) => s.status === "blocked")?.detail ??
-    [...stages].reverse().find((s) => s.detail)?.detail;
+  const completedCount = stages.filter((s) => s.status === "completed").length;
+  const isHalted = !isStreaming && stages.some((s) => s.status === "running");
+  const focusStage =
+    stages.find((s) => s.status === "running") ??
+    stages.find((s) => s.status === "blocked") ??
+    [...stages].reverse().find((s) => s.detail) ??
+    null;
+  const activeDetail = focusStage?.detail;
+  const isBlocked = stages.some((s) => s.status === "blocked");
+  const isSealed = stages.some(
+    (s) => s.stage === AUDIT_STAGE_ID && s.status === "completed",
+  );
 
   return (
-    <div
-      className="rounded-lg border border-border bg-muted/30 p-3"
+    <section
+      className="rounded-xl border border-line/80 bg-surface-sunken/70 px-4 pt-3.5 pb-3 sm:px-5"
       aria-label="LangGraph execution pipeline progress"
     >
-      <ol className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+      <div className="mb-3 flex items-center justify-between gap-3 text-xs">
+        <span className="font-medium text-ink-2">Governed pipeline</span>
+        <span
+          className={cn(
+            "font-medium tabular",
+            isBlocked
+              ? "text-danger-ink"
+              : isSealed
+                ? "text-brass-ink"
+                : isHalted
+                  ? "text-warning-ink"
+                  : "text-ink-3",
+          )}
+        >
+          {isBlocked
+            ? "Stopped by governance"
+            : isSealed
+              ? "Sealed in audit ledger"
+              : isHalted
+                ? `Stopped after ${completedCount} of ${stages.length} checkpoints`
+                : `${completedCount} of ${stages.length} checkpoints passed`}
+        </span>
+      </div>
+
+      <ol className="grid" style={{ gridTemplateColumns: `repeat(${stages.length}, minmax(0, 1fr))` }}>
         {stages.map((item, idx) => {
-          const styles = getStatusStyles(item.status);
+          const isSeal = item.stage === AUDIT_STAGE_ID;
+          const status = toDisplayStatus(item.status, isStreaming);
+          const next = stages[idx + 1];
+          const connectorDone =
+            item.status === "completed" &&
+            next !== undefined &&
+            next.status !== "pending";
+          const connectorPartial =
+            item.status === "completed" && next?.status === "pending";
+          const tooltip = [
+            `${item.label}: ${STATUS_TEXT[status]}`,
+            item.detail ?? STAGE_GUIDE[item.stage],
+          ]
+            .filter(Boolean)
+            .join("\n");
+
           return (
             <li
               key={item.stage}
-              title={item.detail ?? `${item.label}: ${item.status}`}
-              className="relative flex flex-col gap-1"
+              title={tooltip}
+              className="relative flex flex-col items-center"
             >
-              <div className="flex items-center gap-1.5">
+              {idx < stages.length - 1 && (
                 <span
-                  className={cn(
-                    "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs transition-colors",
-                    styles.ring,
-                  )}
+                  className="absolute top-[13px] left-[calc(50%+16px)] right-[calc(-50%+16px)] h-[2px] overflow-hidden rounded-full bg-line-strong/70"
+                  aria-hidden="true"
                 >
-                  <StageIcon status={item.status} isStreaming={isStreaming} />
-                </span>
-                {idx < stages.length - 1 && (
                   <span
                     className={cn(
-                      "hidden h-0.5 flex-1 rounded-full lg:block",
-                      styles.connector,
+                      "block h-full rounded-full bg-gradient-to-r from-verdigris to-[#22b3a6] transition-[width] duration-500 ease-out",
+                      connectorDone ? "w-full" : connectorPartial ? "w-1/3" : "w-0",
                     )}
-                    aria-hidden="true"
                   />
+                </span>
+              )}
+              <span
+                className={cn(
+                  "relative z-[1] inline-flex size-7 items-center justify-center rounded-full border-[1.5px] transition-[background-color,border-color,color,box-shadow] duration-300",
+                  nodeClasses(status, isSeal),
                 )}
-              </div>
-              <div className="min-w-0">
-                <p className={cn("truncate text-[11px] leading-tight", styles.text)}>
-                  {item.shortLabel}
-                </p>
-                <p className="truncate text-[10px] capitalize text-muted-foreground">
-                  {item.status}
-                </p>
-              </div>
+              >
+                <NodeIcon status={status} isSeal={isSeal} />
+              </span>
+              <span
+                className={cn(
+                  "mt-2 hidden max-w-full truncate px-0.5 text-center text-[0.6875rem] leading-tight sm:block",
+                  status === "pending" && "text-ink-4",
+                  status === "running" && "font-semibold text-verdigris-ink",
+                  status === "completed" &&
+                    (isSeal ? "font-medium text-brass-ink" : "text-ink-2"),
+                  status === "blocked" && "font-semibold text-danger-ink",
+                  status === "halted" && "font-semibold text-warning-ink",
+                )}
+              >
+                {item.shortLabel}
+              </span>
+              <span className="sr-only">
+                {item.label}: {STATUS_TEXT[status]}
+              </span>
             </li>
           );
         })}
       </ol>
 
-      {activeDetail && (
+      {(activeDetail || focusStage) && (
         <p
-          className="mt-2.5 border-t border-border/60 pt-2 text-xs text-muted-foreground"
+          className="mt-3 flex min-w-0 items-baseline gap-1.5 border-t border-line/70 pt-2.5 text-xs leading-relaxed text-ink-3"
           aria-live="polite"
         >
-          <span className="font-medium text-foreground">Stage detail:</span>{" "}
-          {activeDetail}
+          {focusStage && (
+            <span className="shrink-0 font-medium text-ink-2">
+              {focusStage.label}
+              {activeDetail ? ":" : ""}
+            </span>
+          )}
+          {activeDetail && <span className="min-w-0">{activeDetail}</span>}
         </p>
       )}
-    </div>
+    </section>
   );
 }

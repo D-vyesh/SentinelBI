@@ -17,7 +17,13 @@ export type PersonaId =
 export interface PersonaDefinition {
   id: PersonaId;
   label: string;
+  /** Human-readable name shown in the cockpit chrome. */
+  displayName: string;
+  /** Two-letter monogram for avatars. */
+  initials: string;
   role: string;
+  /** Sentence-case role label for display. */
+  roleLabel: string;
   allowedRegions: string;
   piiCleared: boolean;
   canViewAuditLedger: boolean;
@@ -28,7 +34,10 @@ export const PERSONAS: readonly PersonaDefinition[] = [
   {
     id: "Global_VP",
     label: "Global_VP [PII: Yes]",
+    displayName: "Global VP",
+    initials: "GV",
     role: "executive",
+    roleLabel: "Executive",
     allowedRegions: "APAC, EMEA, NA, LATAM",
     piiCleared: true,
     canViewAuditLedger: true,
@@ -37,7 +46,10 @@ export const PERSONAS: readonly PersonaDefinition[] = [
   {
     id: "APAC_Manager",
     label: "APAC_Manager [PII: No]",
+    displayName: "APAC Manager",
+    initials: "AM",
     role: "regional_manager",
+    roleLabel: "Regional manager",
     allowedRegions: "APAC",
     piiCleared: false,
     canViewAuditLedger: false,
@@ -46,7 +58,10 @@ export const PERSONAS: readonly PersonaDefinition[] = [
   {
     id: "EMEA_Analyst",
     label: "EMEA_Analyst [PII: No]",
+    displayName: "EMEA Analyst",
+    initials: "EA",
     role: "regional_analyst",
+    roleLabel: "Regional analyst",
     allowedRegions: "EMEA",
     piiCleared: false,
     canViewAuditLedger: false,
@@ -55,7 +70,10 @@ export const PERSONAS: readonly PersonaDefinition[] = [
   {
     id: "Auditor_RO",
     label: "Auditor_RO",
+    displayName: "Auditor (read-only)",
+    initials: "AU",
     role: "auditor",
+    roleLabel: "Compliance auditor",
     allowedRegions: "APAC, EMEA, NA, LATAM",
     piiCleared: false,
     canViewAuditLedger: true,

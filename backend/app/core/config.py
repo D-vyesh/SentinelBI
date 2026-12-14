@@ -20,6 +20,7 @@ Integration:
 
 from __future__ import annotations
 
+import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -185,6 +186,8 @@ class Settings(BaseSettings):
     def resolved_langgraph_conn_string(self) -> str:
         """Return libpq connection URL scoped to the dedicated `langgraph` checkpoint schema."""
         parsed = make_url(self.database_url_sync_compatible)
+        if sys.platform == "win32" and (parsed.host or "").lower() == "localhost":
+            parsed = parsed.set(host="127.0.0.1")
         existing_query = dict(parsed.query)
         existing_query.setdefault("options", "-csearch_path=langgraph,public")
         return parsed.set(

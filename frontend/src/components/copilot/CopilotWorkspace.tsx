@@ -6,7 +6,11 @@
  */
 import { useCallback, useEffect, useRef } from "react";
 import {
-  Send,
+  ArrowUp,
+  Eye,
+  EyeOff,
+  Globe2,
+  MessageSquareText,
   Sparkles,
   Square,
   Trash2,
@@ -14,18 +18,18 @@ import {
 
 import { AnswerCard } from "@/components/copilot/AnswerCard";
 import { AnomaliesQuickRail } from "@/components/copilot/AnomaliesQuickRail";
+import { STAGE_GUIDE } from "@/components/copilot/pipeline";
 import { SqlFinOpsDrawer } from "@/components/copilot/SqlFinOpsDrawer";
+import { PersonaAvatar } from "@/components/layout/PersonaSwitcher";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
 import { streamCopilotChat } from "@/lib/sseClient";
+import { cn } from "@/lib/utils";
 import { useCockpitStore } from "@/stores/cockpitStore";
 import type { AnomalyAlertItem } from "@/types/api";
+import { getPersonaDefinition } from "@/types/personas";
+import { LANGGRAPH_STAGES } from "@/types/sse";
 
 const CURATED_QUICK_PROMPTS: readonly string[] = [
   "Compare APAC gross margin vs EMEA and NA in November 2026",
@@ -33,6 +37,51 @@ const CURATED_QUICK_PROMPTS: readonly string[] = [
   "Show top NA product categories during the November 2026 demand surge",
   "List top 10 customers by net revenue with email",
 ];
+
+function PipelineExplainer(): React.ReactElement {
+  return (
+    <Card className="overflow-hidden">
+      <div className="border-b border-line/80 px-5 pt-5 pb-4 sm:px-6">
+        <h2 className="font-display text-[1.125rem] font-semibold text-ink">
+          Seven checkpoints between your question and the answer
+        </h2>
+        <p className="mt-1 max-w-[70ch] text-[0.8125rem] leading-relaxed text-ink-3">
+          Ask a question or pick a suggestion above. You can watch each
+          checkpoint run live, then inspect the SQL, the reasoning trace, and the
+          signed audit receipt.
+        </p>
+      </div>
+      <ol className="grid gap-x-8 gap-y-1 px-5 py-4 sm:px-6 md:grid-cols-2">
+        {LANGGRAPH_STAGES.map((stage, idx) => {
+          const isSeal = stage.id === "audit_and_cache";
+          return (
+            <li key={stage.id} className="flex gap-3.5 py-2.5">
+              <span
+                className={cn(
+                  "mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular ring-1",
+                  isSeal
+                    ? "bg-brass-soft text-brass-ink ring-brass/25"
+                    : "bg-verdigris-soft text-verdigris-ink ring-verdigris/15",
+                )}
+                aria-hidden="true"
+              >
+                {idx + 1}
+              </span>
+              <div className="min-w-0">
+                <p className="text-[0.8125rem] font-semibold text-ink">
+                  {stage.label}
+                </p>
+                <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-ink-3">
+                  {STAGE_GUIDE[stage.id]}
+                </p>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    </Card>
+  );
+}
 
 export function CopilotWorkspace(): React.ReactElement {
   const activePersona = useCockpitStore((s) => s.activePersona);
@@ -56,8 +105,8 @@ export function CopilotWorkspace(): React.ReactElement {
 
   const abortRef = useRef<AbortController | null>(null);
   const activeTurn = turns.find((t) => t.isStreaming) ?? null;
-  const drawerTurn =
-    turns.find((t) => t.id === sqlDrawerTurnId) ?? null;
+  const drawerTurn = turns.find((t) => t.id === sqlDrawerTurnId) ?? null;
+  const persona = getPersonaDefinition(activePersona);
 
   const submitPrompt = useCallback(
     async (rawPrompt: string) => {
@@ -140,99 +189,103 @@ export function CopilotWorkspace(): React.ReactElement {
 
   return (
     <>
-      <div className="grid gap-6 lg:grid-cols-12">
-        {/* Main Streaming Column */}
-        <div className="space-y-6 lg:col-span-8 xl:col-span-9">
-          <Card>
-            <CardHeader className="pb-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <Sparkles
-                      className="h-4 w-4 text-primary"
-                      aria-hidden="true"
-                    />
-                    Governed BI Copilot
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    Authenticated POST SSE over LangGraph 7-node pipeline ·
-                    Active persona:{" "}
-                    <span className="font-mono font-medium text-foreground">
-                      {activePersona}
-                    </span>
-                  </CardDescription>
-                </div>
-                {turns.length > 0 && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={clearTurns}
-                    disabled={Boolean(activeTurn)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    Clear History
-                  </Button>
-                )}
-              </div>
-            </CardHeader>
+      <div className="space-y-6 lg:space-y-8">
+        <PageHeader
+          icon={MessageSquareText}
+          title="Copilot"
+          description="Ask about sales, margin, inventory, and customers in plain language. Every answer is checked against your access before you see it."
+        />
 
-            <CardContent className="space-y-3">
-              <form onSubmit={handleFormSubmit} className="space-y-3">
+        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem] 2xl:grid-cols-[minmax(0,1fr)_22rem]">
+          {/* Conversation column */}
+          <div className="min-w-0 space-y-6">
+            {/* Composer */}
+            <section aria-label="Ask a question" className="space-y-3">
+              <form
+                onSubmit={handleFormSubmit}
+                className={cn(
+                  "group/composer relative rounded-panel border bg-surface shadow-lift transition-[border-color,box-shadow] duration-200",
+                  "border-line/90 focus-within:border-verdigris/45 focus-within:shadow-[0_0_0_4px_rgb(11_122_114/0.10),0_18px_40px_-18px_rgb(15_30_46/0.28)]",
+                )}
+              >
                 <label htmlFor="copilot-prompt-input" className="sr-only">
                   Ask SentinelBI an analytical question
                 </label>
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <textarea
-                    id="copilot-prompt-input"
-                    rows={2}
-                    value={draftPrompt}
-                    onChange={(e) => setDraftPrompt(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        if (!activeTurn && draftPrompt.trim()) {
-                          const p = draftPrompt;
-                          setDraftPrompt("");
-                          void submitPrompt(p);
-                        }
+                <textarea
+                  id="copilot-prompt-input"
+                  rows={3}
+                  value={draftPrompt}
+                  onChange={(e) => setDraftPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      if (!activeTurn && draftPrompt.trim()) {
+                        const p = draftPrompt;
+                        setDraftPrompt("");
+                        void submitPrompt(p);
                       }
-                    }}
-                    placeholder="Ask a governed retail BI question (e.g., Compare APAC gross margin vs EMEA in November 2026)..."
-                    className="min-h-[60px] flex-1 resize-y rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  />
-                  <div className="flex shrink-0 items-end gap-2">
+                    }
+                  }}
+                  placeholder="Ask a governed retail BI question, for example: compare APAC gross margin vs EMEA in November 2026"
+                  className="block max-h-64 min-h-[5.75rem] w-full resize-none rounded-t-panel bg-transparent px-5 pt-4 pb-2 text-[0.9375rem] leading-relaxed text-ink [field-sizing:content] placeholder:text-ink-4 focus:outline-none sm:px-6 sm:pt-5"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-3 px-3 pt-1 pb-3 sm:px-4">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5 pl-1.5 text-xs text-ink-3">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-sunken py-0.5 pr-2.5 pl-0.5 ring-1 ring-line">
+                      <PersonaAvatar persona={persona} size="sm" />
+                      <span className="font-medium text-ink-2">
+                        {persona.displayName}
+                      </span>
+                    </span>
+                    <span className="hidden items-center gap-1 sm:inline-flex">
+                      <Globe2 className="size-3.5" aria-hidden="true" />
+                      {persona.allowedRegions}
+                    </span>
+                    <span className="hidden items-center gap-1 sm:inline-flex">
+                      {persona.piiCleared ? (
+                        <Eye className="size-3.5" aria-hidden="true" />
+                      ) : (
+                        <EyeOff className="size-3.5" aria-hidden="true" />
+                      )}
+                      {persona.piiCleared ? "PII visible" : "PII masked"}
+                    </span>
+                  </div>
+
+                  <div className="ml-auto flex items-center gap-3">
+                    <span className="hidden text-xs text-ink-4 md:inline">
+                      <kbd className="font-sans font-medium text-ink-3">Enter</kbd> to
+                      run,{" "}
+                      <kbd className="font-sans font-medium text-ink-3">Shift + Enter</kbd>{" "}
+                      for a new line
+                    </span>
                     {activeTurn ? (
                       <Button
                         type="button"
-                        variant="outline"
+                        variant="danger"
                         onClick={handleStopStreaming}
-                        className="border-rose-300 text-rose-700 hover:bg-rose-50"
                       >
-                        <Square className="h-3.5 w-3.5 fill-current" />
-                        Stop Streaming
+                        <Square className="size-3 fill-current" aria-hidden="true" />
+                        Stop
                       </Button>
                     ) : (
-                      <Button
-                        type="submit"
-                        disabled={!draftPrompt.trim()}
-                        className="w-full sm:w-auto"
-                      >
-                        <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                        Run Query
+                      <Button type="submit" disabled={!draftPrompt.trim()}>
+                        Run query
+                        <ArrowUp aria-hidden="true" />
                       </Button>
                     )}
                   </div>
                 </div>
               </form>
 
-              {/* Curated Quick-Prompt Chips */}
+              {/* Curated quick prompts */}
               <div
-                className="flex flex-wrap items-center gap-1.5"
+                className="flex flex-wrap items-center gap-2"
                 aria-label="Curated analytical prompts"
+                role="group"
               >
-                <span className="mr-1 text-[11px] font-medium text-muted-foreground">
-                  Quick prompts:
+                <span className="mr-0.5 inline-flex items-center gap-1.5 text-xs font-medium text-ink-3">
+                  <Sparkles className="size-3.5 text-verdigris" aria-hidden="true" />
+                  Try
                 </span>
                 {CURATED_QUICK_PROMPTS.map((chip) => (
                   <button
@@ -240,58 +293,66 @@ export function CopilotWorkspace(): React.ReactElement {
                     type="button"
                     disabled={Boolean(activeTurn)}
                     onClick={() => handleQuickPrompt(chip)}
-                    className="rounded-full border border-border bg-muted/50 px-3 py-1 text-left text-xs text-foreground transition-colors hover:border-primary/40 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                    className="rounded-full border border-line/90 bg-surface/80 px-3.5 py-1.5 text-left text-[0.8125rem] leading-snug text-ink-2 shadow-hairline transition-[border-color,background-color,color,transform] duration-150 hover:-translate-y-px hover:border-verdigris/35 hover:bg-surface hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-verdigris disabled:pointer-events-none disabled:opacity-45"
                   >
                     {chip}
                   </button>
                 ))}
               </div>
-            </CardContent>
-          </Card>
+            </section>
 
-          {/* Answer Cards Stream */}
-          {turns.length === 0 ? (
-            <Card className="border-dashed">
-              <CardContent className="flex flex-col items-center justify-center gap-2 py-12 text-center">
-                <Sparkles
-                  className="h-8 w-8 text-primary/70"
-                  aria-hidden="true"
-                />
-                <h2 className="text-sm font-semibold text-foreground">
-                  Ready for Governed Conversational Analytics
-                </h2>
-                <p className="max-w-lg text-xs text-muted-foreground">
-                  Submit a question or pick a quick prompt above to watch the
-                  7-node LangGraph pipeline stream FinOps SQL rewrites,
-                  FORCE RLS query results, Apache ECharts specs, and HMAC-SHA256
-                  audit receipts in real time.
-                </p>
-              </CardContent>
-            </Card>
-          ) : (
-            <div className="space-y-5">
-              {turns.map((turn) => (
-                <AnswerCard
-                  key={turn.id}
-                  turn={turn}
-                  onOpenSqlDrawer={(id) => openSqlDrawer(id)}
-                />
-              ))}
+            {/* Anomalies strip (< xl) */}
+            <div className="xl:hidden">
+              <AnomaliesQuickRail variant="strip" onInvestigate={handleInvestigate} />
             </div>
-          )}
-        </div>
 
-        {/* Synced Proactive Anomalies Quick-Rail */}
-        <aside className="lg:col-span-4 xl:col-span-3">
-          <AnomaliesQuickRail onInvestigate={handleInvestigate} />
-        </aside>
+            {/* Answers */}
+            {turns.length === 0 ? (
+              <PipelineExplainer />
+            ) : (
+              <section aria-label="Answers" className="space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="text-[0.8125rem] font-semibold text-ink-2">
+                    Answers{" "}
+                    <span className="font-normal text-ink-3 tabular">
+                      ({turns.length})
+                    </span>
+                  </h2>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={clearTurns}
+                    disabled={Boolean(activeTurn)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                    Clear history
+                  </Button>
+                </div>
+                <div className="space-y-5">
+                  {turns.map((turn) => (
+                    <AnswerCard
+                      key={turn.id}
+                      turn={turn}
+                      onOpenSqlDrawer={(id) => openSqlDrawer(id)}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+
+          {/* Synced Proactive Anomalies Quick-Rail (≥ xl) */}
+          <aside className="hidden xl:block">
+            <div className="sticky top-24">
+              <AnomaliesQuickRail onInvestigate={handleInvestigate} />
+            </div>
+          </aside>
+        </div>
       </div>
 
       {/* Slide-over SQL & FinOps Diff Drawer */}
-      <SqlFinOpsDrawer
-        turn={drawerTurn}
-        onClose={() => openSqlDrawer(null)}
-      />
+      <SqlFinOpsDrawer turn={drawerTurn} onClose={() => openSqlDrawer(null)} />
     </>
   );
 }

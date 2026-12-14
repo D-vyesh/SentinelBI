@@ -8,15 +8,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertOctagon,
-  Check,
-  CheckCircle2,
+  BarChart3,
+  CircleStop,
   Code2,
-  Copy,
+  Cpu,
   Download,
   FileSpreadsheet,
   Fingerprint,
+  ListTree,
   PanelRightOpen,
-  Sparkles,
+  Radio,
+  Scissors,
+  ShieldAlert,
+  Stamp,
   Zap,
 } from "lucide-react";
 
@@ -25,32 +29,63 @@ import {
   type EChartRendererHandle,
 } from "@/components/charts/EChartRenderer";
 import { SortableDataTable } from "@/components/copilot/SortableDataTable";
+import { SqlDiffView } from "@/components/copilot/SqlDiffView";
 import { StageStepper } from "@/components/copilot/StageStepper";
+import { PersonaAvatar } from "@/components/layout/PersonaSwitcher";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
+import { CopyButton } from "@/components/ui/copy-button";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   CHART_VIEW_OPTIONS,
   buildChartOptionForMode,
-  computeSqlLineDiff,
   exportRowsToCsv,
   extractKpiSummaries,
   inferChartMode,
   type ChartViewMode,
 } from "@/lib/chartBuilder";
-import { cn } from "@/lib/utils";
+import { toSentenceCase } from "@/lib/severity";
+import { cn, formatRegionList } from "@/lib/utils";
 import type { CopilotTurn } from "@/stores/cockpitStore";
+import { getPersonaDefinition } from "@/types/personas";
+import { LANGGRAPH_STAGES, type StageStatus } from "@/types/sse";
 
 interface AnswerCardProps {
   turn: CopilotTurn;
   onOpenSqlDrawer: (turnId: string) => void;
+}
+
+const STAGE_LABEL_BY_ID: Record<string, string> = Object.fromEntries(
+  LANGGRAPH_STAGES.map((s) => [s.id, s.label]),
+);
+
+const TRACE_DOT: Record<StageStatus, string> = {
+  completed: "bg-verdigris ring-verdigris-soft",
+  running: "bg-info ring-info-soft",
+  blocked: "bg-danger ring-danger-soft",
+  pending: "bg-ink-4 ring-surface-sunken",
+};
+
+function PlaceholderPanel({
+  children,
+  isStreaming = false,
+}: {
+  children: React.ReactNode;
+  isStreaming?: boolean;
+}): React.ReactElement {
+  return (
+    <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-line-strong/80 px-6 py-10 text-center text-[0.8125rem] text-ink-3">
+      {isStreaming && (
+        <span className="relative flex size-2" aria-hidden="true">
+          <span className="absolute inline-flex size-full animate-ping rounded-full bg-verdigris/50 motion-reduce:hidden" />
+          <span className="relative inline-flex size-2 rounded-full bg-verdigris" />
+        </span>
+      )}
+      <span>{children}</span>
+    </div>
+  );
 }
 
 export function AnswerCard({
@@ -60,7 +95,8 @@ export function AnswerCard({
   const chartRef = useRef<EChartRendererHandle | null>(null);
   const [userSelectedMode, setUserSelectedMode] =
     useState<ChartViewMode | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const persona = getPersonaDefinition(turn.persona);
 
   const inferredMode = useMemo(
     () => inferChartMode(turn.chartSpec, turn.dataRows),
@@ -83,26 +119,8 @@ export function AnswerCard({
     [turn.dataRows, turn.chartSpec],
   );
 
-  const inlineDiffLines = useMemo(() => {
-    if (!turn.sqlDiff) return [];
-    return computeSqlLineDiff(
-      turn.sqlDiff.original_sql,
-      turn.sqlDiff.optimized_sql,
-    );
-  }, [turn.sqlDiff]);
-
   const isCanvasChart =
     activeViewMode !== "table" && activeViewMode !== "kpi_card";
-
-  async function handleCopy(key: string, value: string): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 1800);
-    } catch {
-      // Clipboard unavailable.
-    }
-  }
 
   function handleExportPng(): void {
     const dataUrl = chartRef.current?.getPngDataUrl();
@@ -123,91 +141,119 @@ export function AnswerCard({
   const hasBlockedStage = turn.stages.some((s) => s.status === "blocked");
 
   return (
-    <Card className="overflow-hidden border-border">
-      <CardHeader className="border-b border-border/70 bg-muted/20 pb-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="outline" className="font-mono text-[11px]">
-                {turn.persona}
-              </Badge>
-              {turn.cacheHit && (
-                <Badge variant="info" className="gap-1">
-                  <Zap className="h-3 w-3" aria-hidden="true" />
-                  RBAC Semantic Cache Hit
-                </Badge>
-              )}
-              {turn.isStreaming && (
-                <Badge variant="secondary">Streaming SSE...</Badge>
-              )}
-              {turn.aborted && !turn.isStreaming && (
-                <Badge variant="warning">Stopped by User</Badge>
-              )}
-              {hasBlockedStage && (
-                <Badge variant="destructive">Governance Blocked</Badge>
-              )}
-            </div>
-            <CardTitle className="pt-1 text-base leading-snug text-foreground">
-              {turn.prompt}
-            </CardTitle>
-            <CardDescription className="text-xs">
+    <Card
+      className={cn(
+        "overflow-hidden",
+        turn.isStreaming && "ring-1 ring-verdigris/25",
+      )}
+    >
+      {/* Question header */}
+      <header className="flex flex-col gap-4 border-b border-line/80 bg-gradient-to-b from-surface-sunken/60 to-surface px-5 pt-5 pb-4 sm:flex-row sm:items-start sm:justify-between sm:px-6">
+        <div className="min-w-0 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-ink-3">
+            <span className="inline-flex items-center gap-1.5 font-medium text-ink-2">
+              <PersonaAvatar persona={persona} size="sm" />
+              {persona.displayName}
+            </span>
+            <span aria-hidden="true" className="text-line-strong">
+              /
+            </span>
+            <time dateTime={turn.createdAt} className="tabular">
               {new Date(turn.createdAt).toLocaleTimeString()}
-              {turn.requestId ? ` · Request ${turn.requestId}` : ""}
-            </CardDescription>
+            </time>
+            {turn.isStreaming && (
+              <Badge variant="success" className="gap-1.5">
+                <Radio className="animate-pulse" aria-hidden="true" />
+                Streaming
+              </Badge>
+            )}
+            {turn.cacheHit && (
+              <Badge variant="info">
+                <Zap aria-hidden="true" />
+                Cache hit for your scope
+              </Badge>
+            )}
+            {turn.aborted && !turn.isStreaming && (
+              <Badge variant="warning">
+                <CircleStop aria-hidden="true" />
+                Stopped
+              </Badge>
+            )}
+            {hasBlockedStage && (
+              <Badge variant="destructive">
+                <ShieldAlert aria-hidden="true" />
+                Blocked by governance
+              </Badge>
+            )}
           </div>
-          {turn.sqlDiff && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => onOpenSqlDrawer(turn.id)}
-              className="shrink-0"
-            >
-              <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
-              SQL &amp; FinOps Diff
-            </Button>
+          <h2 className="font-display text-[1.125rem] leading-snug font-semibold text-ink sm:text-[1.25rem]">
+            {turn.prompt}
+          </h2>
+          {turn.requestId && (
+            <p className="text-xs text-ink-4">
+              Request{" "}
+              <span className="font-mono text-[0.6875rem] text-ink-3">
+                {turn.requestId}
+              </span>
+            </p>
           )}
         </div>
-      </CardHeader>
+        {turn.sqlDiff && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenSqlDrawer(turn.id)}
+            className="shrink-0 self-start"
+          >
+            <PanelRightOpen aria-hidden="true" />
+            SQL &amp; FinOps diff
+          </Button>
+        )}
+      </header>
 
-      <CardContent className="space-y-5 pt-5">
-        {/* Live 7-Node LangGraph Stepper */}
+      <div className="space-y-5 px-5 py-5 sm:px-6">
+        {/* Live 7-node governed pipeline */}
         <StageStepper stages={turn.stages} isStreaming={turn.isStreaming} />
 
-        {/* Stream Error Alert */}
+        {/* Stream error */}
         {turn.error && (
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-md border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-900"
+            className="flex items-start gap-3 rounded-xl border border-danger/20 bg-danger-soft/70 p-4"
           >
             <AlertOctagon
-              className="mt-0.5 h-4 w-4 shrink-0 text-rose-600"
+              className="mt-0.5 size-4 shrink-0 text-danger"
               aria-hidden="true"
             />
-            <div className="space-y-0.5">
-              <p className="font-semibold">
-                Query Blocked or Failed ({turn.error.code})
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-semibold text-danger-ink">
+                The query was blocked or failed
               </p>
-              <p className="text-xs text-rose-800">{turn.error.message}</p>
+              <p className="text-[0.8125rem] break-words text-danger-ink/85">
+                {turn.error.message}
+              </p>
+              <p className="font-mono text-[0.6875rem] text-danger-ink/70">
+                {turn.error.code}
+              </p>
             </div>
           </div>
         )}
 
-        {/* Executive Narrative */}
+        {/* Executive narrative */}
         {(turn.narrative || turn.isStreaming) && (
-          <section
-            aria-label="Executive narrative"
-            className="rounded-lg border border-border/80 bg-card p-4"
-          >
-            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-primary">
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Executive Narrative</span>
-            </div>
-            <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">
-              {turn.narrative || "Synthesizing governed insight..."}
+          <section aria-label="Executive narrative" className="relative pl-4">
+            <span
+              className="absolute top-1 bottom-1 left-0 w-[3px] rounded-full bg-gradient-to-b from-[#22b3a6] to-verdigris/30"
+              aria-hidden="true"
+            />
+            <p className="max-w-[76ch] text-[0.9375rem] leading-[1.7] whitespace-pre-wrap text-ink">
+              {turn.narrative || (
+                <span className="text-ink-3">Writing the summary…</span>
+              )}
               {turn.isStreaming && (
                 <span
-                  className="ml-1 inline-block h-3.5 w-1.5 animate-pulse bg-primary align-middle"
+                  className="ml-0.5 inline-block h-[1.1em] w-[2px] translate-y-[3px] animate-caret rounded-full bg-verdigris"
                   aria-hidden="true"
                 />
               )}
@@ -215,55 +261,50 @@ export function AnswerCard({
           </section>
         )}
 
-        {/* 4 Mandatory Inspectable Tabs */}
+        {/* Four inspectable transparency tabs */}
         <Tabs defaultValue="viz" className="w-full">
-          <TabsList className="h-auto w-full flex-wrap justify-start gap-1">
-            <TabsTrigger value="viz">Visualization / Table</TabsTrigger>
-            <TabsTrigger value="sql">
-              Verified SQL &amp; FinOps Diff
+          <TabsList aria-label="Answer details">
+            <TabsTrigger value="viz">
+              <BarChart3 aria-hidden="true" />
+              Visualization
             </TabsTrigger>
-            <TabsTrigger value="trace">Reasoning Trace</TabsTrigger>
-            <TabsTrigger value="audit">Audit Hash Receipt</TabsTrigger>
+            <TabsTrigger value="sql">
+              <Code2 aria-hidden="true" />
+              SQL &amp; FinOps
+            </TabsTrigger>
+            <TabsTrigger value="trace">
+              <ListTree aria-hidden="true" />
+              Reasoning trace
+            </TabsTrigger>
+            <TabsTrigger value="audit">
+              <Stamp aria-hidden="true" />
+              Audit receipt
+            </TabsTrigger>
           </TabsList>
 
           {/* Tab 1: Visualization / Table */}
           <TabsContent value="viz" className="space-y-4">
             {!turn.dataRows && !turn.chartSpec ? (
-              <div className="rounded-md border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+              <PlaceholderPanel isStreaming={turn.isStreaming}>
                 {turn.isStreaming
-                  ? "Awaiting RLS-scoped query results and chart specification..."
-                  : "No tabular dataset or chart payload emitted for this turn."}
-              </div>
+                  ? "Waiting for results from the secured query…"
+                  : "This run did not return a table or chart."}
+              </PlaceholderPanel>
             ) : (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-3">
-                  <div
-                    className="flex flex-wrap items-center gap-1"
-                    role="group"
-                    aria-label="Visualization mode switcher"
-                  >
-                    {CHART_VIEW_OPTIONS.map(({ mode, label }) => {
-                      const active = activeViewMode === mode;
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => setUserSelectedMode(mode)}
-                          aria-pressed={active}
-                          className={cn(
-                            "rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            active
-                              ? "border-primary bg-primary text-primary-foreground"
-                              : "border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground",
-                          )}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <SegmentedControl
+                    ariaLabel="Visualization mode switcher"
+                    size="sm"
+                    value={activeViewMode}
+                    onChange={(mode) => setUserSelectedMode(mode)}
+                    options={CHART_VIEW_OPTIONS.map(({ mode, label }) => ({
+                      value: mode,
+                      label,
+                    }))}
+                  />
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <Button
                       type="button"
                       variant="outline"
@@ -276,8 +317,8 @@ export function AnswerCard({
                           : "Switch to a chart view (Bar, Line, Stacked, Scatter) to export PNG"
                       }
                     >
-                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                      PNG Export
+                      <Download aria-hidden="true" />
+                      PNG
                     </Button>
                     <Button
                       type="button"
@@ -285,12 +326,10 @@ export function AnswerCard({
                       size="sm"
                       disabled={!turn.dataRows || turn.dataRows.rows.length === 0}
                       onClick={handleExportCsv}
+                      title="Download result rows as CSV"
                     >
-                      <FileSpreadsheet
-                        className="h-3.5 w-3.5"
-                        aria-hidden="true"
-                      />
-                      CSV Export
+                      <FileSpreadsheet aria-hidden="true" />
+                      CSV
                     </Button>
                   </div>
                 </div>
@@ -304,16 +343,16 @@ export function AnswerCard({
                         {kpiCards.map((kpi) => (
                           <div
                             key={kpi.key}
-                            className="rounded-lg border border-border bg-muted/20 p-4"
+                            className="rounded-xl border border-line/80 bg-gradient-to-b from-surface to-surface-sunken/70 p-4"
                           >
-                            <p className="text-xs font-medium text-muted-foreground">
+                            <p className="text-xs font-medium text-ink-3">
                               {kpi.label}
                             </p>
-                            <p className="mt-1 font-mono text-2xl font-bold tracking-tight text-foreground">
+                            <p className="mt-1.5 font-display text-[1.75rem] leading-none font-semibold text-ink">
                               {kpi.value}
                             </p>
                             {kpi.contextLabel && (
-                              <p className="mt-1 text-[11px] text-muted-foreground">
+                              <p className="mt-2 truncate text-xs text-ink-3">
                                 {kpi.contextLabel}
                               </p>
                             )}
@@ -321,23 +360,22 @@ export function AnswerCard({
                         ))}
                       </div>
                     ) : (
-                      <p className="text-sm text-muted-foreground">
-                        No numeric KPI fields available for card rendering.
-                      </p>
+                      <PlaceholderPanel>
+                        No numeric fields are available for KPI cards.
+                      </PlaceholderPanel>
                     )}
                     {turn.dataRows && turn.dataRows.rows.length > 1 && (
                       <SortableDataTable dataRows={turn.dataRows} pageSize={6} />
                     )}
                   </div>
                 ) : (
-                  <div className="rounded-lg border border-border bg-card p-3">
+                  <div className="rounded-xl border border-line/80 bg-surface p-2 sm:p-3">
                     <EChartRenderer
                       ref={chartRef}
                       option={chartOption}
-                      height={320}
+                      height={340}
                       ariaLabel={
-                        turn.chartSpec?.title ??
-                        "SentinelBI analytical chart"
+                        turn.chartSpec?.title ?? "SentinelBI analytical chart"
                       }
                     />
                   </div>
@@ -349,21 +387,29 @@ export function AnswerCard({
           {/* Tab 2: Verified SQL & FinOps Diff */}
           <TabsContent value="sql" className="space-y-3">
             {!turn.sqlDiff ? (
-              <div className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-                No SQL execution diff emitted for this turn.
-              </div>
+              <PlaceholderPanel isStreaming={turn.isStreaming}>
+                {turn.isStreaming
+                  ? "Waiting for the firewall to verify the SQL…"
+                  : "No SQL was executed for this run."}
+              </PlaceholderPanel>
             ) : (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="outline" className="gap-1 font-mono">
-                      <Code2 className="h-3 w-3" aria-hidden="true" />
-                      Subplans Removed: {turn.sqlDiff.subplans_removed}
-                    </Badge>
-                    <Badge variant="success" className="font-mono">
-                      Est. CU Saved:{" "}
-                      {turn.sqlDiff.estimated_cu_saved_pct.toFixed(1)}%
-                    </Badge>
+                    <span className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface-sunken px-3 py-1.5 text-xs text-ink-2">
+                      <Scissors className="size-3.5 text-ink-3" aria-hidden="true" />
+                      Subplans removed
+                      <strong className="font-semibold text-ink tabular">
+                        {turn.sqlDiff.subplans_removed}
+                      </strong>
+                    </span>
+                    <span className="inline-flex items-center gap-2 rounded-lg border border-verdigris/20 bg-verdigris-soft px-3 py-1.5 text-xs text-verdigris-ink">
+                      <Cpu className="size-3.5" aria-hidden="true" />
+                      Est. compute saved
+                      <strong className="font-semibold tabular">
+                        {turn.sqlDiff.estimated_cu_saved_pct.toFixed(1)}%
+                      </strong>
+                    </span>
                   </div>
                   <Button
                     type="button"
@@ -371,91 +417,68 @@ export function AnswerCard({
                     size="sm"
                     onClick={() => onOpenSqlDrawer(turn.id)}
                   >
-                    <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                    Open Side-by-Side Drawer
+                    <PanelRightOpen aria-hidden="true" />
+                    Compare side by side
                   </Button>
                 </div>
-
-                <div className="overflow-x-auto rounded-md border border-border bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-100">
-                  {inlineDiffLines.map((line, idx) => (
-                    <div
-                      key={`${idx}-${line.kind}`}
-                      className={cn(
-                        "flex gap-2 rounded-xs px-2 py-0.5",
-                        line.kind === "removed" &&
-                          "bg-rose-950/70 text-rose-200",
-                        line.kind === "added" &&
-                          "bg-emerald-950/70 text-emerald-200",
-                      )}
-                    >
-                      <span className="w-4 shrink-0 select-none opacity-75">
-                        {line.kind === "removed"
-                          ? "-"
-                          : line.kind === "added"
-                            ? "+"
-                            : " "}
-                      </span>
-                      <span className="whitespace-pre">
-                        {line.text || " "}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                <SqlDiffView
+                  originalSql={turn.sqlDiff.original_sql}
+                  optimizedSql={turn.sqlDiff.optimized_sql}
+                />
               </>
             )}
           </TabsContent>
 
           {/* Tab 3: Reasoning Trace */}
-          <TabsContent value="trace" className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Badge variant={turn.cacheHit ? "info" : "outline"}>
-                {turn.cacheHit ? "Cache Hit: True" : "Cache Hit: False"}
+          <TabsContent value="trace" className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={turn.cacheHit ? "info" : "secondary"}>
+                <Zap aria-hidden="true" />
+                {turn.cacheHit ? "Served from cache" : "Not cached"}
               </Badge>
               {turn.requestId && (
-                <Badge variant="outline" className="font-mono">
-                  request_id: {turn.requestId}
+                <Badge variant="outline" className="font-mono text-[0.6875rem]">
+                  request_id {turn.requestId}
                 </Badge>
               )}
             </div>
 
             {turn.reasoningTrace.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                Waiting for LangGraph stage transition events...
-              </p>
+              <PlaceholderPanel isStreaming={turn.isStreaming}>
+                Waiting for the first pipeline event…
+              </PlaceholderPanel>
             ) : (
-              <ol className="divide-y divide-border rounded-md border border-border bg-card">
+              <ol className="relative space-y-0.5 before:absolute before:top-3 before:bottom-3 before:left-[0.6875rem] before:w-px before:bg-line">
                 {turn.reasoningTrace.map((entry) => (
                   <li
                     key={entry.id}
-                    className="flex flex-col gap-1 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+                    className="relative flex flex-col gap-1 rounded-lg py-2 pr-2 pl-8 transition-colors hover:bg-surface-sunken/70 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
                   >
-                    <div className="flex items-center gap-2">
-                      <Badge
-                        variant={
-                          entry.status === "completed"
-                            ? "success"
-                            : entry.status === "blocked"
-                              ? "destructive"
-                              : entry.status === "running"
-                                ? "info"
-                                : "outline"
-                        }
-                        className="capitalize"
-                      >
-                        {entry.status}
-                      </Badge>
-                      <span className="font-mono font-semibold text-foreground">
-                        {entry.stage}
-                      </span>
-                      {entry.detail && (
-                        <span className="text-muted-foreground">
-                          — {entry.detail}
+                    <span
+                      className={cn(
+                        "absolute top-[0.8125rem] left-[0.4375rem] size-2.5 rounded-full ring-4",
+                        TRACE_DOT[entry.status],
+                      )}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="flex flex-wrap items-center gap-2 text-[0.8125rem]">
+                        <span className="font-medium text-ink">
+                          {STAGE_LABEL_BY_ID[entry.stage] ?? entry.stage}
                         </span>
+                        <span className="text-xs text-ink-3">
+                          {toSentenceCase(entry.status)}
+                        </span>
+                      </p>
+                      {entry.detail && (
+                        <p className="text-xs leading-relaxed text-ink-3">
+                          {entry.detail}
+                        </p>
                       )}
                     </div>
                     <time
                       dateTime={entry.timestamp}
-                      className="font-mono text-[11px] text-muted-foreground"
+                      className="shrink-0 text-[0.6875rem] text-ink-4 tabular"
                     >
                       {new Date(entry.timestamp).toLocaleTimeString()}
                     </time>
@@ -468,84 +491,67 @@ export function AnswerCard({
           {/* Tab 4: Audit Hash Receipt */}
           <TabsContent value="audit">
             {!turn.auditReceipt ? (
-              <div className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+              <PlaceholderPanel isStreaming={turn.isStreaming}>
                 {turn.isStreaming
-                  ? "Awaiting cryptographic HMAC-SHA256 audit receipt..."
-                  : "No audit receipt recorded for this turn."}
-              </div>
+                  ? "Waiting for the HMAC-SHA256 audit receipt…"
+                  : "No audit receipt was recorded for this run."}
+              </PlaceholderPanel>
             ) : (
-              <div className="space-y-3 rounded-md border border-emerald-200 bg-emerald-50/40 p-4">
-                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800">
-                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                  <span>Tamper-Evident Ledger Receipt Sealed</span>
+              <div className="relative overflow-hidden rounded-xl border border-brass/25 bg-gradient-to-br from-brass-soft/80 via-surface to-surface p-4 sm:p-5">
+                <div className="flex items-start gap-3">
+                  <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#d2a35a] to-[#9a6a22] text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_4px_12px_-4px_rgb(154_106_34/0.6)]">
+                    <Stamp className="size-[1.125rem]" aria-hidden="true" />
+                  </span>
+                  <div>
+                    <p className="text-sm font-semibold text-ink">
+                      Sealed in the tamper-evident ledger
+                    </p>
+                    <p className="text-xs text-ink-3">
+                      This receipt proves the run was recorded under the
+                      scope shown below.
+                    </p>
+                  </div>
                 </div>
-                <dl className="grid gap-3 text-xs sm:grid-cols-2">
-                  <div className="rounded-md border border-border bg-card p-2.5">
-                    <dt className="text-muted-foreground">Entry ID</dt>
-                    <dd className="mt-1 flex items-center justify-between gap-2 font-mono text-foreground">
-                      <span className="truncate">
+
+                <dl className="mt-4 grid gap-2.5 text-xs sm:grid-cols-2">
+                  <div className="rounded-lg border border-line/80 bg-surface/90 px-3 py-2.5">
+                    <dt className="text-ink-3">Entry ID</dt>
+                    <dd className="mt-1 flex items-center justify-between gap-2">
+                      <span className="truncate font-mono text-[0.75rem] text-ink">
                         {turn.auditReceipt.entry_id}
                       </span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          void handleCopy(
-                            "entry_id",
-                            turn.auditReceipt!.entry_id,
-                          )
-                        }
-                        aria-label="Copy audit entry ID"
-                      >
-                        {copiedKey === "entry_id" ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-600" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </Button>
+                      <CopyButton
+                        value={turn.auditReceipt.entry_id}
+                        label="Copy audit entry ID"
+                      />
                     </dd>
                   </div>
 
-                  <div className="rounded-md border border-border bg-card p-2.5">
-                    <dt className="text-muted-foreground">
-                      Persona &amp; RLS Scope
-                    </dt>
-                    <dd className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-foreground">
-                      <span>{turn.auditReceipt.persona}</span>
+                  <div className="rounded-lg border border-line/80 bg-surface/90 px-3 py-2.5">
+                    <dt className="text-ink-3">Persona and RLS scope</dt>
+                    <dd className="mt-1 flex min-h-8 flex-wrap items-center gap-1.5">
+                      <span className="font-mono text-[0.75rem] text-ink">
+                        {turn.auditReceipt.persona}
+                      </span>
                       <Badge variant="outline">
-                        {turn.auditReceipt.allowed_regions}
+                        {formatRegionList(turn.auditReceipt.allowed_regions)}
                       </Badge>
                     </dd>
                   </div>
 
-                  <div className="rounded-md border border-border bg-card p-2.5 sm:col-span-2">
-                    <dt className="flex items-center gap-1 text-muted-foreground">
-                      <Fingerprint className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>HMAC-SHA256 Digest</span>
+                  <div className="rounded-lg border border-line/80 bg-surface/90 px-3 py-2.5 sm:col-span-2">
+                    <dt className="flex items-center gap-1.5 text-ink-3">
+                      <Fingerprint className="size-3.5" aria-hidden="true" />
+                      HMAC-SHA256 digest
                     </dt>
-                    <dd className="mt-1 flex items-center justify-between gap-2 font-mono text-foreground">
-                      <span className="break-all">
+                    <dd className="mt-1 flex items-start justify-between gap-2">
+                      <span className="font-mono text-[0.75rem] leading-relaxed break-all text-ink">
                         {turn.auditReceipt.hmac_sha256}
                       </span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          void handleCopy(
-                            "hmac",
-                            turn.auditReceipt!.hmac_sha256,
-                          )
-                        }
-                        aria-label="Copy HMAC-SHA256 digest"
-                      >
-                        {copiedKey === "hmac" ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-600" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </Button>
+                      <CopyButton
+                        value={turn.auditReceipt.hmac_sha256}
+                        label="Copy HMAC-SHA256 digest"
+                      />
                     </dd>
                   </div>
                 </dl>
@@ -553,7 +559,7 @@ export function AnswerCard({
             )}
           </TabsContent>
         </Tabs>
-      </CardContent>
+      </div>
     </Card>
   );
 }

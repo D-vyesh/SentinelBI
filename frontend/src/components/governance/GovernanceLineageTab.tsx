@@ -17,6 +17,7 @@ import {
   FileJson,
   GitBranch,
   Layers,
+  Loader2,
   ShieldCheck,
   XCircle,
 } from "lucide-react";
@@ -30,37 +31,63 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  Inset,
 } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { EmptyState, ErrorState, Skeleton } from "@/components/ui/state";
+import { useElementWidth } from "@/hooks/useElementWidth";
 import {
   downloadSemanticExport,
   fetchSemanticLineage,
   fetchSemanticLint,
 } from "@/lib/api";
+import { CHART_FONT_FAMILY, CHART_TOOLTIP_BASE } from "@/lib/chartBuilder";
+import { severityAccent, severityBadgeVariant, toSentenceCase } from "@/lib/severity";
 import { cn } from "@/lib/utils";
 import { useCockpitStore } from "@/stores/cockpitStore";
-import type { LineageDAG, LineageNode } from "@/types/api";
+import type { GovernanceFinding, LineageDAG, LineageNode } from "@/types/api";
 
 const CATEGORY_LABELS: Record<string, string> = {
-  schema_drift: "Schema Drift",
-  join_fanout_safety: "Join Fanout Safety",
-  unused_undocumented: "Unused & Undocumented",
-  formula_naming: "Formula & Naming",
-  lineage_completeness: "Lineage Completeness",
+  schema_drift: "Schema drift",
+  join_fanout_safety: "Join fanout safety",
+  unused_undocumented: "Unused & undocumented",
+  formula_naming: "Formula & naming",
+  lineage_completeness: "Lineage completeness",
 };
 
-const NODE_TIER_X: Record<LineageNode["node_type"], number> = {
-  physical_column: 80,
-  intermediate: 320,
-  measure: 560,
-  metric: 820,
+/** Horizontal tier positions as a fraction of the layout width. */
+const NODE_TIER_FRACTION: Record<LineageNode["node_type"], number> = {
+  physical_column: 0,
+  intermediate: 0.36,
+  measure: 0.64,
+  metric: 1,
 };
 
+/**
+ * Node-type colors (validated all-pairs; tier position and labels are the primary
+ * encoding, so color is secondary).
+ */
 const NODE_TYPE_COLORS: Record<LineageNode["node_type"], string> = {
-  physical_column: "#0369a1",
-  intermediate: "#6d28d9",
-  measure: "#b45309",
-  metric: "#0f766e",
+  physical_column: "#3a64e0",
+  intermediate: "#d65f9e",
+  measure: "#e0a516",
+  metric: "#0d8f84",
 };
+
+const NODE_TYPE_LABELS: ReadonlyArray<[LineageNode["node_type"], string]> = [
+  ["physical_column", "Physical column"],
+  ["intermediate", "Intermediate"],
+  ["measure", "Measure"],
+  ["metric", "Governed metric"],
+];
 
 function escapeHtml(raw: string): string {
   return raw
@@ -71,7 +98,23 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function buildLineageGraphOption(dag: LineageDAG): EChartsOption {
+function lineageRowCount(dag: LineageDAG): number {
+  const counts: Record<string, number> = {};
+  for (const node of dag.nodes) {
+    counts[node.node_type] = (counts[node.node_type] ?? 0) + 1;
+  }
+  return Math.max(1, ...Object.values(counts));
+}
+
+function lineageChartHeight(dag: LineageDAG): number {
+  return Math.min(640, Math.max(380, lineageRowCount(dag) * 32 + 64));
+}
+
+/**
+ * ECharts preserves the node-coordinate aspect ratio for `layout: "none"`, so tiers
+ * are spread to match the container's aspect ratio (`aspect` = width / height).
+ */
+function buildLineageGraphOption(dag: LineageDAG, aspect: number): EChartsOption {
   const buckets: Record<LineageNode["node_type"], LineageNode[]> = {
     physical_column: [],
     intermediate: [],
@@ -91,6 +134,8 @@ function buildLineageGraphOption(dag: LineageDAG): EChartsOption {
     buckets.metric.length,
   );
   const canvasHeight = Math.max(360, maxRows * 56);
+  const layoutWidth = canvasHeight * Math.min(3.2, Math.max(0.9, aspect)) * 0.82;
+  const isNarrow = aspect < 1.2;
 
   const positionedNodes = (
     Object.keys(buckets) as Array<LineageNode["node_type"]>
@@ -100,20 +145,27 @@ function buildLineageGraphOption(dag: LineageDAG): EChartsOption {
     return nodes.map((node, idx) => ({
       id: node.node_id,
       name: node.label,
-      x: NODE_TIER_X[tier],
+      x: Math.round(NODE_TIER_FRACTION[tier] * layoutWidth),
       y: Math.round((idx + 1) * stepY),
-      symbolSize: tier === "metric" ? 20 : 14,
+      symbolSize: tier === "metric" ? 18 : 12,
       value: node.expression_sql || node.node_id,
       itemStyle: {
         color: NODE_TYPE_COLORS[tier],
         borderColor: "#ffffff",
-        borderWidth: 1.5,
+        borderWidth: 2,
+        shadowBlur: 6,
+        shadowColor: "rgba(15,30,46,0.18)",
       },
       label: {
         show: true,
         position: tier === "metric" ? ("left" as const) : ("right" as const),
         fontSize: 11,
-        color: "#0f172a",
+        fontFamily: CHART_FONT_FAMILY,
+        color: "#3d4d5e",
+        // A soft plate keeps labels legible where edges cross them on narrow screens.
+        backgroundColor: "rgba(255,255,255,0.82)",
+        padding: [1, 3],
+        borderRadius: 3,
         formatter: () =>
           node.label.length > 28 ? `${node.label.slice(0, 26)}…` : node.label,
       },
@@ -125,12 +177,12 @@ function buildLineageGraphOption(dag: LineageDAG): EChartsOption {
           const safeCol = node.column_name ? escapeHtml(node.column_name) : "";
           const safeSql = node.expression_sql ? escapeHtml(node.expression_sql) : "";
           const tableInfo = safeTable
-            ? `<br/><span style="color:#64748b">Source:</span> ${safeTable}${safeCol ? `.${safeCol}` : ""}`
+            ? `<br/><span style="color:#5f6f82">Source:</span> ${safeTable}${safeCol ? `.${safeCol}` : ""}`
             : "";
           const sqlInfo = safeSql
-            ? `<br/><code style="font-size:11px">${safeSql}</code>`
+            ? `<br/><code style="font-size:11px;font-family:'JetBrains Mono Variable',monospace">${safeSql}</code>`
             : "";
-          return `<strong>${safeLabel}</strong> <span style="opacity:.75">[${safeType}]</span>${tableInfo}${sqlInfo}`;
+          return `<strong>${safeLabel}</strong> <span style="color:#5f6f82">[${safeType}]</span>${tableInfo}${sqlInfo}`;
         },
       },
     }));
@@ -144,31 +196,109 @@ function buildLineageGraphOption(dag: LineageDAG): EChartsOption {
         `${escapeHtml(edge.source)} &rarr; ${escapeHtml(edge.target)} (${escapeHtml(edge.relation)})`,
     },
     lineStyle: {
-      color: "#94a3b8",
-      curveness: 0.12,
-      width: 1.5,
+      color: "#b9c5d0",
+      curveness: 0.14,
+      width: 1.25,
+      opacity: isNarrow ? 0.6 : 0.9,
     },
   }));
 
   return {
-    tooltip: { trigger: "item" },
+    textStyle: { fontFamily: CHART_FONT_FAMILY },
+    tooltip: { ...CHART_TOOLTIP_BASE, trigger: "item" },
     series: [
       {
         type: "graph",
         layout: "none",
         roam: true,
+        // Keeps wheel/pinch zoom in a readable range instead of collapsing the DAG.
+        scaleLimit: { min: 0.5, max: 4 },
         draggable: false,
+        left: 16,
+        right: 16,
+        top: 32,
+        bottom: 32,
         edgeSymbol: ["none", "arrow"],
-        edgeSymbolSize: [4, 8],
+        edgeSymbolSize: [4, 7],
+        labelLayout: { hideOverlap: true },
         data: positionedNodes,
         links,
         emphasis: {
           focus: "adjacency",
-          lineStyle: { width: 2.5, color: "#1e40af" },
+          label: { color: "#0f1e2e", fontWeight: 600 },
+          lineStyle: { width: 2.25, color: "#0b7a72" },
         },
+        blur: { itemStyle: { opacity: 0.25 }, lineStyle: { opacity: 0.12 } },
       },
     ],
   };
+}
+
+function scoreTone(pct: number): { stroke: string; text: string } {
+  if (pct >= 90) return { stroke: "var(--verdigris)", text: "text-verdigris-ink" };
+  if (pct >= 70) return { stroke: "var(--warning)", text: "text-warning-ink" };
+  return { stroke: "var(--danger)", text: "text-danger-ink" };
+}
+
+function HealthRing({
+  score,
+  max,
+}: {
+  score: number;
+  max: number;
+}): React.ReactElement {
+  const pct = max > 0 ? Math.max(0, Math.min(100, (score / max) * 100)) : 0;
+  const radius = 52;
+  const circumference = 2 * Math.PI * radius;
+  const tone = scoreTone(pct);
+  return (
+    <div
+      className="relative size-36 shrink-0"
+      role="img"
+      aria-label={`CertyFAST health score ${score} out of ${max}`}
+    >
+      <svg viewBox="0 0 128 128" className="size-full -rotate-90">
+        <circle
+          cx="64"
+          cy="64"
+          r={radius}
+          fill="none"
+          style={{ stroke: "var(--surface-sunken)" }}
+          strokeWidth="10"
+        />
+        <circle
+          cx="64"
+          cy="64"
+          r={radius}
+          fill="none"
+          style={{ stroke: tone.stroke }}
+          strokeWidth="10"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={circumference * (1 - pct / 100)}
+          className="transition-[stroke-dashoffset] duration-700 ease-out"
+        />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center">
+        <span className="font-display text-[2.25rem] leading-none font-semibold text-ink tabular">
+          {score}
+        </span>
+        <span className="mt-1 text-xs text-ink-3 tabular">of {max}</span>
+      </div>
+    </div>
+  );
+}
+
+function FindingSeverityBadge({
+  severity,
+}: {
+  severity: GovernanceFinding["severity"];
+}): React.ReactElement {
+  return (
+    <Badge variant={severityBadgeVariant(severity)} dot>
+      {toSentenceCase(severity)}
+    </Badge>
+  );
 }
 
 export function GovernanceLineageTab(): React.ReactElement {
@@ -205,10 +335,16 @@ export function GovernanceLineageTab(): React.ReactElement {
     return activeDag.metrics[selectedMetric] ?? null;
   }, [activeDag, selectedMetric]);
 
+  const [graphBoxRef, graphBoxWidth] = useElementWidth<HTMLDivElement>();
+  const graphHeight = activeDag ? lineageChartHeight(activeDag) : 420;
+  // Quantize the aspect so small resizes don't rebuild the option.
+  const graphAspect =
+    graphBoxWidth > 0 ? Math.round((graphBoxWidth / graphHeight) * 4) / 4 : 2.4;
+
   const graphOption = useMemo(() => {
     if (!activeDag) return null;
-    return buildLineageGraphOption(activeDag);
-  }, [activeDag]);
+    return buildLineageGraphOption(activeDag, graphAspect);
+  }, [activeDag, graphAspect]);
 
   const filteredFindings = useMemo(() => {
     const list = report?.findings ?? [];
@@ -231,302 +367,266 @@ export function GovernanceLineageTab(): React.ReactElement {
   }
 
   return (
-    <div className="space-y-6">
-      {/* Top Scorecard & Export Card */}
-      <Card>
-        <CardHeader>
-          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-            <div className="space-y-1">
-              <CardTitle className="flex items-center gap-2 text-lg">
-                <ShieldCheck
-                  className="h-5 w-5 text-primary"
-                  aria-hidden="true"
-                />
-                CertyFAST Semantic Governance &amp; Lineage
-              </CardTitle>
-              <CardDescription>
-                Automated semantic-layer linting across schema drift, join
-                fanout safety, naming hygiene, and SQLGlot column-to-metric
-                provenance.
-              </CardDescription>
-            </div>
+    <div className="space-y-6 lg:space-y-8">
+      <PageHeader
+        icon={ShieldCheck}
+        title="Governance & lineage"
+        description="CertyFAST lints the semantic layer for schema drift, join fanout, naming hygiene, and lineage gaps, and traces every governed metric back to its physical columns."
+        actions={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isExporting !== null}
+              onClick={() => void handleExport("markdown")}
+            >
+              {isExporting === "markdown" ? (
+                <Loader2 className="animate-spin" aria-hidden="true" />
+              ) : (
+                <Download aria-hidden="true" />
+              )}
+              {isExporting === "markdown" ? "Exporting…" : "Export Markdown"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isExporting !== null}
+              onClick={() => void handleExport("json")}
+            >
+              {isExporting === "json" ? (
+                <Loader2 className="animate-spin" aria-hidden="true" />
+              ) : (
+                <FileJson aria-hidden="true" />
+              )}
+              {isExporting === "json" ? "Exporting…" : "Export JSON"}
+            </Button>
+          </>
+        }
+      />
 
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isExporting !== null}
-                onClick={() => void handleExport("markdown")}
-              >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                {isExporting === "markdown"
-                  ? "Exporting..."
-                  : "Export Markdown"}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isExporting !== null}
-                onClick={() => void handleExport("json")}
-              >
-                <FileJson className="h-3.5 w-3.5" aria-hidden="true" />
-                {isExporting === "json" ? "Exporting..." : "Export JSON"}
-              </Button>
-            </div>
-          </div>
-          {exportError && (
-            <p className="mt-2 text-xs text-rose-700" role="alert">
-              {exportError}
-            </p>
-          )}
-        </CardHeader>
+      {exportError && (
+        <ErrorState title="Export failed" message={exportError} />
+      )}
 
-        <CardContent>
-          {lintQuery.isPending ? (
-            <div className="h-40 animate-pulse rounded-md bg-muted" />
-          ) : lintQuery.isError || !report ? (
-            <div className="rounded-md border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900">
-              Unable to load CertyFAST governance report:{" "}
-              {lintQuery.error instanceof Error
-                ? lintQuery.error.message
-                : "API unavailable."}
-            </div>
-          ) : (
-            <div className="grid gap-6 lg:grid-cols-12">
-              {/* Overall Health Score + Counts */}
-              <div className="space-y-4 rounded-lg border border-border bg-muted/20 p-4 lg:col-span-4">
-                <div className="flex items-start justify-between">
-                  <div>
-                    <p className="text-xs font-medium text-muted-foreground">
-                      CertyFAST Health Score
-                    </p>
-                    <p className="mt-1 font-mono text-3xl font-bold text-foreground">
-                      {report.health_score}
-                      <span className="text-base font-normal text-muted-foreground">
-                        /{report.max_score}
-                      </span>
-                    </p>
-                  </div>
+      {/* Scorecard */}
+      {lintQuery.isPending ? (
+        <Skeleton className="h-64 rounded-panel" />
+      ) : lintQuery.isError || !report ? (
+        <ErrorState
+          title="Couldn't load the CertyFAST governance report"
+          message={
+            lintQuery.error instanceof Error
+              ? lintQuery.error.message
+              : "API unavailable."
+          }
+          onRetry={() => void lintQuery.refetch()}
+          isRetrying={lintQuery.isFetching}
+        />
+      ) : (
+        <Card>
+          <div className="grid gap-6 p-5 sm:p-6 xl:grid-cols-[minmax(0,30rem)_minmax(0,1fr)] xl:gap-10">
+            {/* Health score */}
+            <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+              <HealthRing score={report.health_score} max={report.max_score} />
+              <div className="min-w-0 flex-1 space-y-4">
+                <div className="space-y-1.5">
+                  <p className="text-[0.8125rem] font-medium text-ink-2">
+                    CertyFAST health score
+                  </p>
                   <Badge variant={report.passed ? "success" : "destructive"}>
                     {report.passed ? (
-                      <span className="inline-flex items-center gap-1">
-                        <CheckCircle2 className="h-3 w-3" />
-                        Passed
-                      </span>
+                      <CheckCircle2 aria-hidden="true" />
                     ) : (
-                      <span className="inline-flex items-center gap-1">
-                        <XCircle className="h-3 w-3" />
-                        Failed
-                      </span>
+                      <XCircle aria-hidden="true" />
                     )}
+                    {report.passed ? "Passed" : "Failed"}
                   </Badge>
                 </div>
-
-                <div className="grid grid-cols-3 gap-2 text-center text-xs">
-                  <div className="rounded-md border border-border bg-card p-2">
-                    <p className="font-mono text-base font-bold text-foreground">
-                      {report.model_count}
-                    </p>
-                    <p className="text-muted-foreground">Models</p>
-                  </div>
-                  <div className="rounded-md border border-border bg-card p-2">
-                    <p className="font-mono text-base font-bold text-foreground">
-                      {report.measure_count}
-                    </p>
-                    <p className="text-muted-foreground">Measures</p>
-                  </div>
-                  <div className="rounded-md border border-border bg-card p-2">
-                    <p className="font-mono text-base font-bold text-foreground">
-                      {report.governed_metric_count}
-                    </p>
-                    <p className="text-muted-foreground">KPIs</p>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap gap-2 text-xs">
-                  <Badge variant="destructive">
-                    Errors: {report.error_count}
+                <dl className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ["Models", report.model_count],
+                      ["Measures", report.measure_count],
+                      ["KPIs", report.governed_metric_count],
+                    ] as const
+                  ).map(([label, value]) => (
+                    <Inset key={label} className="px-3 py-2.5">
+                      <dt className="text-[0.6875rem] text-ink-3">{label}</dt>
+                      <dd className="font-display text-lg leading-tight font-semibold text-ink tabular">
+                        {value}
+                      </dd>
+                    </Inset>
+                  ))}
+                </dl>
+                <div className="flex flex-wrap gap-1.5">
+                  <Badge variant="destructive" dot>
+                    {report.error_count} errors
                   </Badge>
-                  <Badge variant="warning">
-                    Warnings: {report.warning_count}
+                  <Badge variant="warning" dot>
+                    {report.warning_count} warnings
                   </Badge>
-                  <Badge variant="info">Info: {report.info_count}</Badge>
+                  <Badge variant="info" dot>
+                    {report.info_count} info
+                  </Badge>
                 </div>
               </div>
+            </div>
 
-              {/* 5 Category Progress Bars */}
-              <div className="space-y-3 lg:col-span-8">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Category Scorecard (5 Dimensions)
-                </h3>
-                <div className="space-y-3">
-                  {report.categories.map((cat) => {
-                    const pct =
-                      cat.max_score > 0
-                        ? Math.round((cat.score / cat.max_score) * 100)
-                        : 0;
-                    return (
-                      <div key={cat.category} className="space-y-1">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-medium text-foreground">
-                            {CATEGORY_LABELS[cat.category] ?? cat.category}
-                          </span>
-                          <span className="font-mono text-muted-foreground">
-                            {cat.score}/{cat.max_score} ({pct}%)
-                            {cat.error_count > 0 &&
-                              ` · ${cat.error_count} errors`}
-                            {cat.warning_count > 0 &&
-                              ` · ${cat.warning_count} warnings`}
-                          </span>
-                        </div>
-                        <div
-                          className="h-2.5 w-full overflow-hidden rounded-full bg-muted"
-                          role="progressbar"
-                          aria-valuenow={cat.score}
-                          aria-valuemin={0}
-                          aria-valuemax={cat.max_score}
-                          aria-label={
-                            CATEGORY_LABELS[cat.category] ?? cat.category
-                          }
-                        >
-                          <div
-                            className={cn(
-                              "h-full rounded-full transition-all",
-                              pct >= 90
-                                ? "bg-emerald-600"
-                                : pct >= 70
-                                  ? "bg-amber-500"
-                                  : "bg-rose-600",
-                            )}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
+            {/* Category scorecard */}
+            <div className="space-y-4 xl:border-l xl:border-line/80 xl:pl-10">
+              <h2 className="text-[0.8125rem] font-semibold text-ink">
+                Category scorecard
+              </h2>
+              <ul className="space-y-4">
+                {report.categories.map((cat) => {
+                  const pct =
+                    cat.max_score > 0
+                      ? Math.round((cat.score / cat.max_score) * 100)
+                      : 0;
+                  const tone = scoreTone(pct);
+                  const label = CATEGORY_LABELS[cat.category] ?? cat.category;
+                  return (
+                    <li key={cat.category} className="space-y-1.5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-[0.8125rem]">
+                        <span className="font-medium text-ink">{label}</span>
+                        <span className="text-xs text-ink-3 tabular">
+                          <span className={cn("font-semibold", tone.text)}>
+                            {pct}%
+                          </span>{" "}
+                          · {cat.score}/{cat.max_score}
+                          {cat.error_count > 0 && ` · ${cat.error_count} errors`}
+                          {cat.warning_count > 0 &&
+                            ` · ${cat.warning_count} warnings`}
+                        </span>
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
+                      <div
+                        className="h-2 w-full overflow-hidden rounded-full bg-surface-sunken ring-1 ring-line/70 ring-inset"
+                        role="progressbar"
+                        aria-valuenow={cat.score}
+                        aria-valuemin={0}
+                        aria-valuemax={cat.max_score}
+                        aria-label={label}
+                      >
+                        <div
+                          className="h-full rounded-full transition-[width] duration-700 ease-out"
+                          style={{ width: `${pct}%`, backgroundColor: tone.stroke }}
+                        />
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
-          )}
-        </CardContent>
-      </Card>
+          </div>
+        </Card>
+      )}
 
-      {/* Column-to-Metric Lineage Explorer */}
+      {/* Column-to-metric lineage explorer */}
       <Card>
-        <CardHeader>
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="space-y-1">
-              <CardTitle className="flex items-center gap-2 text-base">
-                <GitBranch
-                  className="h-4 w-4 text-primary"
-                  aria-hidden="true"
-                />
-                Column-to-Metric Lineage Explorer
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Interactive SQLGlot DAG tracing{" "}
-                <span className="font-mono">
-                  physical_column &rarr; intermediate &rarr; measure &rarr;
-                  metric
-                </span>
-              </CardDescription>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label
-                htmlFor="lineage-metric-filter"
-                className="text-xs font-medium text-muted-foreground"
-              >
-                Metric
-              </label>
-              <select
+        <CardHeader className="gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="space-y-1">
+            <CardTitle className="flex items-center gap-2">
+              <GitBranch className="size-4 text-verdigris" aria-hidden="true" />
+              Column-to-metric lineage
+            </CardTitle>
+            <CardDescription>
+              SQLGlot traces each governed metric back through measures and
+              intermediates to physical columns. Hover a node to highlight its
+              path; scroll or pinch to zoom.
+            </CardDescription>
+          </div>
+          <div className="flex items-center gap-2 sm:shrink-0">
+            <label
+              htmlFor="lineage-metric-filter"
+              className="text-xs font-medium text-ink-3"
+            >
+              Metric
+            </label>
+            <Select value={selectedMetric} onValueChange={setSelectedMetric}>
+              <SelectTrigger
                 id="lineage-metric-filter"
-                value={selectedMetric}
-                onChange={(e) => setSelectedMetric(e.target.value)}
-                className="h-8 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="w-full min-w-[14rem] sm:w-64"
               >
-                <option value="ALL">
-                  All Governed Metrics ({metricNames.length})
-                </option>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL" hint={metricNames.length}>
+                  All governed metrics
+                </SelectItem>
                 {metricNames.map((name) => (
-                  <option key={name} value={name}>
+                  <SelectItem key={name} value={name}>
                     {name}
-                  </option>
+                  </SelectItem>
                 ))}
-              </select>
-            </div>
+              </SelectContent>
+            </Select>
           </div>
         </CardHeader>
 
         <CardContent className="space-y-4">
-          {/* Legend */}
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            {(
-              [
-                ["physical_column", "Physical Column"],
-                ["intermediate", "Intermediate"],
-                ["measure", "Measure"],
-                ["metric", "Governed Metric"],
-              ] as const
-            ).map(([type, label]) => (
-              <span
-                key={type}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/30 px-2 py-0.5"
-              >
+          <ul className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-2">
+            {NODE_TYPE_LABELS.map(([type, label]) => (
+              <li key={type} className="inline-flex items-center gap-1.5">
                 <span
-                  className="h-2.5 w-2.5 rounded-full"
+                  className="size-2.5 rounded-full ring-2 ring-white shadow-[0_0_0_1px_rgb(15_30_46/0.1)]"
                   style={{ backgroundColor: NODE_TYPE_COLORS[type] }}
                   aria-hidden="true"
                 />
                 {label}
-              </span>
+              </li>
             ))}
-          </div>
+          </ul>
 
           {lineageQuery.isPending && !activeDag ? (
-            <div className="h-80 animate-pulse rounded-md bg-muted" />
+            <Skeleton className="h-[26rem]" />
           ) : !activeDag || !graphOption || activeDag.nodes.length === 0 ? (
-            <div className="rounded-md border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-              No lineage nodes available for the selected metric.
-            </div>
+            <EmptyState
+              icon={GitBranch}
+              size="sm"
+              title="No lineage for this metric"
+              description="Choose another metric, or select all governed metrics."
+            />
           ) : (
-            <div className="rounded-lg border border-border bg-card p-2">
+            <div
+              ref={graphBoxRef}
+              className="relative overflow-hidden rounded-xl border border-line/80 bg-[radial-gradient(circle,rgb(15_30_46/0.07)_1px,transparent_1px)] [background-size:18px_18px]"
+            >
               <EChartRenderer
                 option={graphOption}
-                height={380}
+                height={graphHeight}
                 ariaLabel="Column to metric semantic lineage DAG"
               />
             </div>
           )}
 
-          {/* Selected Metric Upstream Provenance & Compiled SQL */}
           {selectedMetricDetails && (
-            <div className="grid gap-4 rounded-lg border border-border bg-muted/20 p-4 lg:grid-cols-2">
-              <div className="space-y-3">
+            <Inset className="grid gap-5 p-4 sm:p-5 lg:grid-cols-2">
+              <div className="space-y-4">
                 <div>
-                  <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    {selectedMetricDetails.metric_label} (
-                    {selectedMetricDetails.metric_type})
-                  </h4>
-                  {selectedMetricDetails.time_dimension_column && (
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      Time dimension:{" "}
-                      <span className="font-mono text-foreground">
-                        {selectedMetricDetails.time_dimension_column}
-                      </span>
-                    </p>
-                  )}
+                  <h3 className="text-[0.9375rem] font-semibold text-ink">
+                    {selectedMetricDetails.metric_label}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-ink-3">
+                    {toSentenceCase(selectedMetricDetails.metric_type)} metric
+                    {selectedMetricDetails.time_dimension_column && (
+                      <>
+                        {" "}
+                        · time dimension{" "}
+                        <code className="text-[0.6875rem] text-ink-2">
+                          {selectedMetricDetails.time_dimension_column}
+                        </code>
+                      </>
+                    )}
+                  </p>
                 </div>
 
                 <div>
-                  <p className="mb-1 text-xs font-medium text-muted-foreground">
-                    Upstream Tables
+                  <p className="mb-1.5 text-xs font-medium text-ink-3">
+                    Upstream tables
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {selectedMetricDetails.upstream_tables.map((t) => (
-                      <Badge key={t} variant="outline" className="font-mono">
+                      <Badge key={t} variant="outline" className="font-mono text-[0.6875rem]">
                         {t}
                       </Badge>
                     ))}
@@ -534,12 +634,12 @@ export function GovernanceLineageTab(): React.ReactElement {
                 </div>
 
                 <div>
-                  <p className="mb-1 text-xs font-medium text-muted-foreground">
-                    Upstream Columns
+                  <p className="mb-1.5 text-xs font-medium text-ink-3">
+                    Upstream columns
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {selectedMetricDetails.upstream_columns.map((c) => (
-                      <Badge key={c} variant="secondary" className="font-mono">
+                      <Badge key={c} variant="secondary" className="font-mono text-[0.6875rem]">
                         {c}
                       </Badge>
                     ))}
@@ -547,107 +647,148 @@ export function GovernanceLineageTab(): React.ReactElement {
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <p className="text-xs font-medium text-muted-foreground">
-                  Compiled Metric SQL
-                </p>
-                <pre className="max-h-48 overflow-auto rounded-md border border-border bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-slate-100">
+              <div className="min-w-0 space-y-1.5">
+                <p className="text-xs font-medium text-ink-3">Compiled metric SQL</p>
+                <pre
+                  className="scroll-thin max-h-56 overflow-auto rounded-xl bg-code p-3.5 font-mono text-[0.75rem] leading-relaxed break-words whitespace-pre-wrap text-[#c9d4df]"
+                  tabIndex={0}
+                >
                   {selectedMetricDetails.compiled_sql}
                 </pre>
               </div>
-            </div>
+            </Inset>
           )}
         </CardContent>
       </Card>
 
-      {/* Findings Table */}
+      {/* Lint findings */}
       {report && (
         <Card>
-          <CardHeader>
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <Layers className="h-4 w-4 text-primary" aria-hidden="true" />
-                  Governance Lint Findings ({filteredFindings.length})
-                </CardTitle>
-                <CardDescription className="text-xs">
-                  Rule-level diagnostics and remediation guidance across the
-                  semantic layer.
-                </CardDescription>
-              </div>
-              <select
-                aria-label="Filter governance findings by severity"
-                value={findingSeverity}
-                onChange={(e) => setFindingSeverity(e.target.value)}
-                className="h-8 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <option value="ALL">All Findings ({report.findings.length})</option>
-                <option value="ERROR">ERROR ({report.error_count})</option>
-                <option value="WARNING">WARNING ({report.warning_count})</option>
-                <option value="INFO">INFO ({report.info_count})</option>
-              </select>
+          <CardHeader className="gap-4 md:flex-row md:items-start md:justify-between">
+            <div className="space-y-1">
+              <CardTitle className="flex items-center gap-2">
+                <Layers className="size-4 text-verdigris" aria-hidden="true" />
+                Lint findings
+                <span className="font-normal text-ink-3 tabular">
+                  ({filteredFindings.length})
+                </span>
+              </CardTitle>
+              <CardDescription>
+                Rule-level diagnostics across the semantic layer, each with a
+                suggested fix.
+              </CardDescription>
             </div>
+            <SegmentedControl
+              ariaLabel="Filter governance findings by severity"
+              size="sm"
+              value={findingSeverity}
+              onChange={setFindingSeverity}
+              options={[
+                { value: "ALL", label: "All", count: report.findings.length },
+                {
+                  value: "ERROR",
+                  label: "Errors",
+                  count: report.error_count,
+                  dotColor: severityAccent("ERROR"),
+                },
+                {
+                  value: "WARNING",
+                  label: "Warnings",
+                  count: report.warning_count,
+                  dotColor: severityAccent("WARNING"),
+                },
+                {
+                  value: "INFO",
+                  label: "Info",
+                  count: report.info_count,
+                  dotColor: severityAccent("INFO"),
+                },
+              ]}
+            />
           </CardHeader>
           <CardContent>
             {filteredFindings.length === 0 ? (
-              <div className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-                No lint findings match the selected severity filter.
-              </div>
+              <EmptyState
+                icon={CheckCircle2}
+                tone="verdigris"
+                size="sm"
+                title="Nothing to fix here"
+                description="No findings match this severity."
+              />
             ) : (
-              <div className="overflow-x-auto rounded-md border border-border">
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead className="bg-muted/70 text-muted-foreground">
-                    <tr>
-                      <th className="border-b border-border px-3 py-2 font-semibold">
-                        Severity
-                      </th>
-                      <th className="border-b border-border px-3 py-2 font-semibold">
-                        Rule
-                      </th>
-                      <th className="border-b border-border px-3 py-2 font-semibold">
-                        Location
-                      </th>
-                      <th className="border-b border-border px-3 py-2 font-semibold">
-                        Message &amp; Remediation
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border bg-card">
-                    {filteredFindings.map((finding, idx) => (
-                      <tr key={`${finding.rule_id}-${idx}`}>
-                        <td className="px-3 py-2.5 align-top">
-                          <Badge
-                            variant={
-                              finding.severity === "ERROR"
-                                ? "destructive"
-                                : finding.severity === "WARNING"
-                                  ? "warning"
-                                  : "info"
-                            }
-                          >
-                            {finding.severity}
-                          </Badge>
-                        </td>
-                        <td className="px-3 py-2.5 align-top font-mono whitespace-nowrap text-foreground">
-                          {finding.rule_id}
-                        </td>
-                        <td className="px-3 py-2.5 align-top font-mono text-muted-foreground">
-                          {finding.location}
-                        </td>
-                        <td className="px-3 py-2.5 align-top space-y-1">
-                          <p className="font-medium text-foreground">
-                            {finding.message}
-                          </p>
-                          <p className="text-muted-foreground">
-                            <span className="font-medium">Remediation:</span>{" "}
-                            {finding.remediation}
-                          </p>
-                        </td>
+              <>
+                {/* ≥ md: table */}
+                <div className="scroll-thin hidden overflow-x-auto rounded-xl border border-line md:block">
+                  <table className="w-full border-collapse text-left text-[0.8125rem]">
+                    <thead className="bg-surface-sunken text-xs text-ink-3">
+                      <tr>
+                        <th scope="col" className="border-b border-line px-4 py-2.5 font-medium">
+                          Severity
+                        </th>
+                        <th scope="col" className="border-b border-line px-4 py-2.5 font-medium">
+                          Rule
+                        </th>
+                        <th scope="col" className="border-b border-line px-4 py-2.5 font-medium">
+                          Location
+                        </th>
+                        <th scope="col" className="border-b border-line px-4 py-2.5 font-medium">
+                          Finding and fix
+                        </th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-line/70">
+                      {filteredFindings.map((finding, idx) => (
+                        <tr
+                          key={`${finding.rule_id}-${idx}`}
+                          className="align-top transition-colors hover:bg-surface-sunken/50"
+                        >
+                          <td className="px-4 py-3">
+                            <FindingSeverityBadge severity={finding.severity} />
+                          </td>
+                          <td className="px-4 py-3 font-mono text-[0.75rem] whitespace-nowrap text-ink">
+                            {finding.rule_id}
+                          </td>
+                          <td className="max-w-[16rem] px-4 py-3 font-mono text-[0.75rem] break-words text-ink-3">
+                            {finding.location}
+                          </td>
+                          <td className="space-y-1 px-4 py-3">
+                            <p className="font-medium text-ink">{finding.message}</p>
+                            <p className="text-ink-3">
+                              <span className="font-medium text-ink-2">Fix:</span>{" "}
+                              {finding.remediation}
+                            </p>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* < md: stacked cards */}
+                <ul className="space-y-3 md:hidden">
+                  {filteredFindings.map((finding, idx) => (
+                    <li
+                      key={`${finding.rule_id}-${idx}-m`}
+                      className="space-y-2 rounded-xl border border-line bg-surface p-4"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <FindingSeverityBadge severity={finding.severity} />
+                        <code className="text-[0.75rem] text-ink">{finding.rule_id}</code>
+                      </div>
+                      <p className="text-[0.8125rem] font-medium text-ink">
+                        {finding.message}
+                      </p>
+                      <p className="text-[0.8125rem] text-ink-3">
+                        <span className="font-medium text-ink-2">Fix:</span>{" "}
+                        {finding.remediation}
+                      </p>
+                      <p className="font-mono text-[0.6875rem] break-words text-ink-4">
+                        {finding.location}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
           </CardContent>
         </Card>

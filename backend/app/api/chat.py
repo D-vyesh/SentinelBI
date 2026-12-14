@@ -33,6 +33,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.agents.graph import PipelineDeps, _chunk_narrative, _record_audit_now
 from app.governance.auth import resolve_chat_user
 from app.governance.personas import UserContext, resolve_persona
 
@@ -126,6 +127,96 @@ async def stream_chat(
     config: dict[str, Any] = {"configurable": {"thread_id": scoped_thread_id}}
 
     try:
+        # Fast-path 4-Tag RBAC semantic cache hit: seals immutable CACHED audit receipt
+        # BEFORE emitting data_rows while avoiding redundant LangGraph checkpoint round-trips.
+        deps = getattr(request.app.state, "pipeline_deps", None)
+        cache = deps.cache if isinstance(deps, PipelineDeps) else None
+        if isinstance(deps, PipelineDeps) and cache is not None:
+            cached = None
+            try:
+                cached = await cache.acheck(body.prompt, user)
+            except Exception:
+                logger.warning("RedisVL semantic cache lookup failed; falling back to graph")
+                cached = None
+            if cached is not None:
+                yield ServerSentEvent(
+                    event="stage_update",
+                    data={
+                        "stage": "intent_and_cache",
+                        "status": "running",
+                        "detail": f"Checking intent and 4-Tag RBAC cache for {user.persona}",
+                    },
+                )
+                entry_id_str, entry_hmac = await _record_audit_now(
+                    deps,
+                    user=user,
+                    prompt=body.prompt,
+                    executed_sql=cached.optimized_sql,
+                    status="CACHED",
+                    row_count=cached.row_count,
+                    subplans_removed=cached.subplans_removed,
+                    request_id=request_id,
+                    cache_hit=True,
+                    retry_count=0,
+                    violation_code=None,
+                    masked_count=len(cached.masked_columns),
+                )
+                if entry_id_str is not None and entry_hmac is not None:
+                    yield ServerSentEvent(
+                        event="audit_receipt",
+                        data={
+                            "entry_id": entry_id_str,
+                            "hmac_sha256": entry_hmac,
+                            "persona": user.persona,
+                            "allowed_regions": user.allowed_regions,
+                        },
+                    )
+                yield ServerSentEvent(
+                    event="stage_update",
+                    data={
+                        "stage": "intent_and_cache",
+                        "status": "completed",
+                        "detail": "4-Tag RBAC semantic cache hit",
+                    },
+                )
+                yield ServerSentEvent(
+                    event="sql_diff",
+                    data={
+                        "original_sql": cached.original_sql,
+                        "optimized_sql": cached.optimized_sql,
+                        "subplans_removed": cached.subplans_removed,
+                        "estimated_cu_saved_pct": cached.estimated_cu_saved_pct,
+                    },
+                )
+                yield ServerSentEvent(
+                    event="data_rows",
+                    data={
+                        "columns": cached.columns,
+                        "rows": cached.rows,
+                        "row_count": cached.row_count,
+                    },
+                )
+                if cached.chart_option:
+                    yield ServerSentEvent(
+                        event="chart_spec",
+                        data={"title": cached.chart_title, "option": cached.chart_option},
+                    )
+                for text_chunk in _chunk_narrative(cached.narrative):
+                    yield ServerSentEvent(event="token", data={"text": text_chunk})
+                yield ServerSentEvent(
+                    event="stage_update",
+                    data={
+                        "stage": "audit_and_cache",
+                        "status": "completed",
+                        "detail": "Audit ledger sealed",
+                    },
+                )
+                yield ServerSentEvent(
+                    event="done",
+                    data={"request_id": request_id, "cache_hit": True},
+                )
+                return
+
         async for mode, chunk in graph.astream(
             initial_state,
             config=config,

@@ -25,6 +25,7 @@ import asyncio
 import hashlib
 import math
 import re
+from collections import OrderedDict
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
@@ -473,6 +474,7 @@ class DeterministicLocalEmbeddingProvider:
         self._dimensions = dimensions
         self._hash_dim = dimensions - _CONCEPT_SUBSPACE_DIM
         self._concept_basis = _build_concept_basis(len(_CONCEPT_LEXICON), _CONCEPT_SUBSPACE_DIM)
+        self._query_cache: OrderedDict[str, list[float]] = OrderedDict()
 
     @property
     def dimensions(self) -> int:
@@ -564,7 +566,15 @@ class DeterministicLocalEmbeddingProvider:
         return [self._embed_single(t) for t in texts]
 
     async def embed_query(self, text: str) -> list[float]:
-        return self._embed_single(text)
+        cached = self._query_cache.get(text)
+        if cached is not None:
+            self._query_cache.move_to_end(text)
+            return cached
+        vec = await asyncio.to_thread(self._embed_single, text)
+        self._query_cache[text] = vec
+        if len(self._query_cache) > 512:
+            self._query_cache.popitem(last=False)
+        return vec
 
 
 class AzureFoundryEmbeddingProvider:

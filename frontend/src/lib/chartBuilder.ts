@@ -27,14 +27,69 @@ export const CHART_VIEW_OPTIONS: ReadonlyArray<{
   { mode: "table", label: "Table" },
 ] as const;
 
-const ENTERPRISE_PALETTE = [
-  "#1e40af",
-  "#0f766e",
-  "#b45309",
-  "#6d28d9",
-  "#be123c",
-  "#0369a1",
+/**
+ * Categorical series palette, assigned in this fixed order (never cycled by rank).
+ * Validated with the dataviz six-check script on a white surface: adjacent CVD
+ * ΔE ≥ 9.8, normal-vision ΔE ≥ 23.5. Gold (slot 4) sits below 3:1 contrast, so
+ * the Table view is always available as relief.
+ */
+export const ENTERPRISE_PALETTE = [
+  "#0d8f84",
+  "#e8703a",
+  "#3a64e0",
+  "#e0a516",
+  "#d65f9e",
+  "#6a4ce2",
 ];
+
+export const CHART_FONT_FAMILY =
+  '"Instrument Sans Variable", "Instrument Sans", ui-sans-serif, system-ui, sans-serif';
+
+const INK = "#0f1e2e";
+const INK_SECONDARY = "#5f6f82";
+const GRID_LINE = "#e7ecf0";
+const AXIS_LINE = "#cdd6de";
+
+const TITLE_STYLE = {
+  fontSize: 13,
+  fontWeight: 600,
+  color: INK,
+  fontFamily: CHART_FONT_FAMILY,
+} as const;
+
+export const CHART_TOOLTIP_BASE = {
+  backgroundColor: "rgba(255,255,255,0.97)",
+  borderColor: "#e1e7ec",
+  borderWidth: 1,
+  padding: [8, 12],
+  textStyle: { color: INK, fontSize: 12, fontFamily: CHART_FONT_FAMILY },
+  extraCssText:
+    "border-radius:10px;box-shadow:0 14px 34px -14px rgba(15,30,46,.3);",
+};
+
+const compactNumber = new Intl.NumberFormat(undefined, {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+function formatAxisValue(value: number): string {
+  return Math.abs(value) >= 10_000
+    ? compactNumber.format(value)
+    : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+}
+
+const VALUE_AXIS_STYLE = {
+  axisLabel: {
+    color: INK_SECONDARY,
+    fontSize: 11,
+    fontFamily: CHART_FONT_FAMILY,
+    formatter: formatAxisValue,
+  },
+  axisLine: { show: false },
+  axisTick: { show: false },
+  splitLine: { lineStyle: { color: GRID_LINE, width: 1 } },
+  nameTextStyle: { color: INK_SECONDARY, fontSize: 11 },
+};
 
 function isNumericValue(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -192,13 +247,19 @@ export function buildChartOptionForMode(
     const base = sanitizeUntrustedOption(
       chartSpec.option as Record<string, unknown>,
     );
+    const baseTooltip =
+      typeof base.tooltip === "object" && base.tooltip && !Array.isArray(base.tooltip)
+        ? (base.tooltip as Record<string, unknown>)
+        : {};
     return {
       color: ENTERPRISE_PALETTE,
+      textStyle: { fontFamily: CHART_FONT_FAMILY },
       ...base,
+      tooltip: { ...CHART_TOOLTIP_BASE, ...baseTooltip },
       title: {
         ...(typeof base.title === "object" && base.title ? base.title : {}),
         text: titleText,
-        textStyle: { fontSize: 13, fontWeight: 600, color: "#0f172a" },
+        textStyle: TITLE_STYLE,
       },
       grid:
         typeof base.grid === "object" && base.grid
@@ -213,7 +274,7 @@ export function buildChartOptionForMode(
           chartSpec.option as Record<string, unknown>,
         ) as EChartsOption)
       : {
-          title: { text: titleText },
+          title: { text: titleText, textStyle: TITLE_STYLE },
           series: [],
         };
   }
@@ -221,10 +282,7 @@ export function buildChartOptionForMode(
   const { xField, yFields } = inferAxesFields(dataRows);
   if (yFields.length === 0) {
     return {
-      title: {
-        text: titleText,
-        textStyle: { fontSize: 13, fontWeight: 600, color: "#0f172a" },
-      },
+      title: { text: titleText, textStyle: TITLE_STYLE },
       series: [],
     };
   }
@@ -234,15 +292,13 @@ export function buildChartOptionForMode(
     const numVal = toNumeric(dataRows.rows[0]?.[primary]) ?? 0;
     return {
       color: ENTERPRISE_PALETTE,
-      title: {
-        text: titleText,
-        textStyle: { fontSize: 13, fontWeight: 600, color: "#0f172a" },
-      },
+      textStyle: { fontFamily: CHART_FONT_FAMILY },
+      title: { text: titleText, textStyle: TITLE_STYLE },
       series: [
         {
           type: "gauge",
           name: primary,
-          detail: { formatter: "{value}", fontSize: 20 },
+          detail: { formatter: "{value}", fontSize: 20, color: INK },
           data: [{ value: Number(numVal.toFixed(2)), name: formatColumnHeader(primary) }],
         },
       ],
@@ -259,19 +315,29 @@ export function buildChartOptionForMode(
     ]);
     return {
       color: ENTERPRISE_PALETTE,
-      title: {
-        text: titleText,
-        textStyle: { fontSize: 13, fontWeight: 600, color: "#0f172a" },
+      textStyle: { fontFamily: CHART_FONT_FAMILY },
+      title: { text: titleText, textStyle: TITLE_STYLE },
+      tooltip: { ...CHART_TOOLTIP_BASE, trigger: "item" },
+      grid: { left: 56, right: 24, top: 52, bottom: 40, containLabel: true },
+      xAxis: {
+        type: "value",
+        name: formatColumnHeader(xCol),
+        nameLocation: "middle",
+        nameGap: 28,
+        ...VALUE_AXIS_STYLE,
       },
-      tooltip: { trigger: "item" },
-      grid: { left: 56, right: 24, top: 48, bottom: 40, containLabel: true },
-      xAxis: { type: "value", name: formatColumnHeader(xCol) },
-      yAxis: { type: "value", name: formatColumnHeader(yCol) },
+      yAxis: {
+        type: "value",
+        name: formatColumnHeader(yCol),
+        ...VALUE_AXIS_STYLE,
+      },
       series: [
         {
           name: `${formatColumnHeader(xCol)} vs ${formatColumnHeader(yCol)}`,
           type: "scatter",
           symbolSize: 10,
+          itemStyle: { borderColor: "#ffffff", borderWidth: 2, opacity: 0.92 },
+          emphasis: { scale: 1.3 },
           data: pts,
         },
       ],
@@ -284,54 +350,79 @@ export function buildChartOptionForMode(
   const echartType = mode === "line" ? "line" : "bar";
   const isStacked = mode === "stacked_bar";
 
+  const isSingleSeries = yFields.length === 1;
+
   return {
     color: ENTERPRISE_PALETTE,
-    title: {
-      text: titleText,
-      textStyle: { fontSize: 13, fontWeight: 600, color: "#0f172a" },
+    textStyle: { fontFamily: CHART_FONT_FAMILY },
+    title: { text: titleText, textStyle: TITLE_STYLE },
+    tooltip: {
+      ...CHART_TOOLTIP_BASE,
+      trigger: "axis",
+      axisPointer:
+        echartType === "line"
+          ? { type: "line", lineStyle: { color: AXIS_LINE, width: 1 } }
+          : { type: "shadow", shadowStyle: { color: "rgba(15,30,46,0.04)" } },
     },
-    tooltip: { trigger: "axis" },
     legend: {
       show: yFields.length > 1,
       top: 24,
-      textStyle: { fontSize: 11, color: "#475569" },
+      icon: "roundRect",
+      itemWidth: 10,
+      itemHeight: 10,
+      itemGap: 14,
+      textStyle: { fontSize: 11, color: "#3d4d5e", fontFamily: CHART_FONT_FAMILY },
     },
     grid: {
       left: 56,
       right: 24,
-      top: yFields.length > 1 ? 56 : 44,
+      top: yFields.length > 1 ? 60 : 48,
       bottom: 36,
       containLabel: true,
     },
     xAxis: {
       type: "category",
       data: categories,
+      axisLine: { lineStyle: { color: AXIS_LINE } },
+      axisTick: { show: false },
       axisLabel: {
-        color: "#475569",
+        color: INK_SECONDARY,
         fontSize: 11,
+        fontFamily: CHART_FONT_FAMILY,
         rotate: categories.length > 8 ? 25 : 0,
+        hideOverlap: true,
       },
     },
     yAxis: {
       type: "value",
-      axisLabel: { color: "#475569", fontSize: 11 },
-      splitLine: { lineStyle: { color: "#e2e8f0" } },
+      ...VALUE_AXIS_STYLE,
     },
     series: yFields.map((yCol) => ({
       name: formatColumnHeader(yCol),
       type: echartType,
       smooth: echartType === "line",
       stack: isStacked ? "total" : undefined,
+      barMaxWidth: echartType === "bar" ? 24 : undefined,
+      barGap: echartType === "bar" && !isStacked ? "12%" : undefined,
+      lineStyle: echartType === "line" ? { width: 2, cap: "round", join: "round" } : undefined,
+      symbol: echartType === "line" ? "circle" : undefined,
+      symbolSize: echartType === "line" ? 8 : undefined,
+      showSymbol: echartType === "line" ? dataRows.rows.length <= 24 : undefined,
+      areaStyle:
+        echartType === "line" && isSingleSeries ? { opacity: 0.08 } : undefined,
       itemStyle:
-        echartType === "bar" && !isStacked
-          ? { borderRadius: [4, 4, 0, 0] }
-          : undefined,
+        echartType === "bar"
+          ? isStacked
+            ? { borderColor: "#ffffff", borderWidth: 1 }
+            : { borderRadius: [4, 4, 0, 0] }
+          : { borderColor: "#ffffff", borderWidth: 2 },
+      emphasis: { focus: "series" as const },
       data: dataRows.rows.map((row) => {
         const val = toNumeric(row[yCol]);
         return val !== null ? Number(val.toFixed(4)) : 0;
       }),
     })),
-  };
+  } as EChartsOption;
 }
 
 export function formatColumnHeader(name: string): string {
