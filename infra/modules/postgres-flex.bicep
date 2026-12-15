@@ -76,10 +76,14 @@ resource sentinelDatabase 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2
   }
 }
 
-// Chain server parameter updates sequentially to avoid ARM 409 concurrent-configuration conflicts
+// Chain ALL PostgreSQL child operations sequentially (DB -> server configs -> firewall rules)
+// because Azure Database for PostgreSQL Flexible Server rejects concurrent management writes with ServerIsBusy.
 resource configRequireSecureTransport 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@2025-08-01' = {
   parent: postgresServer
   name: 'require_secure_transport'
+  dependsOn: [
+    sentinelDatabase
+  ]
   properties: {
     value: 'on'
     source: 'user-override'
@@ -113,6 +117,9 @@ resource configAzureExtensions 'Microsoft.DBforPostgreSQL/flexibleServers/config
 resource firewallAllowAzureServices 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2025-08-01' = if (allowAzureServicesFirewall) {
   parent: postgresServer
   name: 'AllowAllAzureServicesAndResourcesWithinAzureIps'
+  dependsOn: [
+    configAzureExtensions
+  ]
   properties: {
     startIpAddress: '0.0.0.0'
     endIpAddress: '0.0.0.0'
@@ -123,6 +130,7 @@ resource firewallAllowClientIp 'Microsoft.DBforPostgreSQL/flexibleServers/firewa
   parent: postgresServer
   name: 'AllowOperatorClientIp'
   dependsOn: [
+    configAzureExtensions
     firewallAllowAzureServices
   ]
   properties: {
