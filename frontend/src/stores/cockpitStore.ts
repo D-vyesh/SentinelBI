@@ -9,6 +9,7 @@
  */
 import { create } from "zustand";
 
+import { activateTokenForPersona } from "@/lib/api";
 import type { AnomalyAlertItem } from "@/types/api";
 import type { PersonaId } from "@/types/personas";
 import {
@@ -61,11 +62,15 @@ interface CockpitState {
   turns: CopilotTurn[];
   sqlDrawerTurnId: string | null;
   threadId: string;
+  authModalOpen: boolean;
+  authVersion: number;
 
   setActivePersona: (persona: PersonaId) => void;
   setActiveTab: (tab: CockpitTab) => void;
   setDraftPrompt: (prompt: string) => void;
   openSqlDrawer: (turnId: string | null) => void;
+  setAuthModalOpen: (open: boolean) => void;
+  bumpAuthVersion: () => void;
   clearTurns: () => void;
 
   startTurn: (prompt: string, persona: PersonaId) => string;
@@ -85,18 +90,27 @@ export const useCockpitStore = create<CockpitState>((set) => ({
   turns: [],
   sqlDrawerTurnId: null,
   threadId: `cockpit-${Date.now().toString(36)}`,
+  authModalOpen: false,
+  authVersion: 0,
 
-  setActivePersona: (persona) =>
+  setActivePersona: (persona) => {
+    activateTokenForPersona(persona);
     set({
       activePersona: persona,
       threadId: `cockpit-${persona}-${Date.now().toString(36)}`,
-    }),
+    });
+  },
 
   setActiveTab: (tab) => set({ activeTab: tab }),
 
   setDraftPrompt: (draftPrompt) => set({ draftPrompt }),
 
   openSqlDrawer: (sqlDrawerTurnId) => set({ sqlDrawerTurnId }),
+
+  setAuthModalOpen: (authModalOpen) => set({ authModalOpen }),
+
+  bumpAuthVersion: () =>
+    set((state) => ({ authVersion: state.authVersion + 1 })),
 
   clearTurns: () => set({ turns: [], sqlDrawerTurnId: null }),
 

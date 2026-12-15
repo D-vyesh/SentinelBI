@@ -100,6 +100,9 @@ param bindRuntimeKeyVaultSecrets bool = false
 @description('Enable optional Key Vault `redis-url` secret binding when authenticated Redis is provisioned.')
 param bindRedisKeyVaultSecret bool = false
 
+@description('Enable optional Key Vault `cockpit-access-code` secret binding for workspace Sign-In UI.')
+param bindCockpitAccessCodeSecret bool = false
+
 var normalizedEnv = toLower(replace(environmentName, '_', '-'))
 var resourceToken = toLower(uniqueString(resourceGroup().id, normalizedEnv, location))
 var shortToken = take(resourceToken, 8)
@@ -194,6 +197,7 @@ module containerApps './modules/container-apps.bicep' = {
     azureOpenAiDeployment: azureOpenAiDeployment
     bindRuntimeKeyVaultSecrets: bindRuntimeKeyVaultSecrets
     bindRedisKeyVaultSecret: bindRedisKeyVaultSecret
+    bindCockpitAccessCodeSecret: bindCockpitAccessCodeSecret
     tags: commonTags
   }
 }

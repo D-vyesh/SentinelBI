@@ -10,8 +10,16 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 from pytest import MonkeyPatch, raises
 
+from app.api.auth import (
+    _MAX_TRACKED_CLIENTS,
+    _check_rate_limit,
+    _failed_attempts,
+    _record_failure,
+    reset_auth_rate_limiter,
+)
 from app.core.config import Settings
 from app.db.session import to_asyncpg_url, to_libpq_url, to_psycopg_url
+from app.governance.auth import verify_persona_token
 from app.main import create_app
 
 
@@ -239,3 +247,219 @@ async def test_cors_middleware_allows_configured_origin_and_blocks_others(
             },
         )
         assert denied_resp.headers.get("access-control-allow-origin") is None
+
+
+def test_cockpit_access_code_validation_rejects_weak_and_reused_values() -> None:
+    """Verify COCKPIT_ACCESS_CODE enforces length, placeholder, whitespace, and key separation."""
+    dummy_pg = secrets.token_hex(12)
+    dummy_app = secrets.token_hex(12)
+    dummy_rd = secrets.token_hex(12)
+    audit_secret = secrets.token_hex(32)
+    auth_secret = secrets.token_hex(32)
+    placeholder_code = "_".join(["CHANGE", "ME", "PASSCODE", "123"])
+
+    # Whitespace-only passcode in unauthenticated dev should not trigger key-reuse failure.
+    dev_ws = Settings(
+        environment="development",
+        require_api_auth=False,
+        api_auth_secret="",
+        audit_hmac_secret="",
+        cockpit_access_code="   ",
+    )
+    assert dev_ws.cockpit_access_code == "   "
+
+    # Enforced auth in dev must also reject <12-char passcodes.
+    with raises(ValidationError):
+        Settings(
+            environment="development",
+            require_api_auth=True,
+            api_auth_secret=auth_secret,
+            audit_hmac_secret=audit_secret,
+            cockpit_access_code="too-short",
+        )
+
+    for bad_code in ("short", placeholder_code, auth_secret, audit_secret):
+        with raises(ValidationError):
+            Settings(
+                environment="production",
+                postgres_password=dummy_pg,
+                database_url=(
+                    f"postgresql+asyncpg://sentinel_app:{dummy_app}@db.example.com:5432/sentinelbi"
+                ),
+                database_url_sync_compatible=(
+                    f"postgresql://sentinel_app:{dummy_app}@db.example.com:5432/sentinelbi"
+                ),
+                database_uri=(
+                    f"postgresql://sentinel_reader:{dummy_rd}@db.example.com:5432/sentinelbi"
+                ),
+                audit_hmac_secret=audit_secret,
+                api_auth_secret=auth_secret,
+                redis_url="",
+                cockpit_access_code=bad_code,
+            )
+
+
+async def test_auth_session_exchange_and_rate_limiting(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Verify passcode login mints valid tokens, rejects attacks, and enforces rate limits."""
+    reset_auth_rate_limiter()
+    auth_secret = secrets.token_hex(32)
+    audit_secret = secrets.token_hex(32)
+    passcode = "SentinelPasscode-2026!"
+
+    # Default unauthenticated development mode reports auth_required=False and 503 on exchange.
+    unsecured = Settings(environment="development", require_api_auth=False, cockpit_access_code="")
+    monkeypatch.setattr("app.api.auth.get_settings", lambda: unsecured)
+    monkeypatch.setattr("app.governance.auth.get_settings", lambda: unsecured)
+    dev_app = create_app()
+    async with AsyncClient(
+        transport=ASGITransport(app=dev_app),
+        base_url="http://testserver",
+    ) as client:
+        dev_status = await client.get("/api/v1/auth/status")
+        assert dev_status.status_code == 200
+        assert dev_status.json() == {
+            "auth_required": False,
+            "passcode_login_enabled": False,
+            "environment": "development",
+        }
+        unconfigured = await client.post(
+            "/api/v1/auth/session",
+            json={"passcode": passcode, "persona": "Global_VP"},
+        )
+        assert unconfigured.status_code == 503
+
+    secured = Settings(
+        environment="development",
+        require_api_auth=True,
+        api_auth_secret=auth_secret,
+        audit_hmac_secret=audit_secret,
+        cockpit_access_code=passcode,
+    )
+    monkeypatch.setattr("app.api.auth.get_settings", lambda: secured)
+    monkeypatch.setattr("app.governance.auth.get_settings", lambda: secured)
+
+    test_app = create_app()
+    async with AsyncClient(
+        transport=ASGITransport(app=test_app),
+        base_url="http://testserver",
+    ) as client:
+        status_resp = await client.get("/api/v1/auth/status")
+        assert status_resp.status_code == 200
+        assert status_resp.json() == {
+            "auth_required": True,
+            "passcode_login_enabled": True,
+            "environment": "development",
+        }
+
+        ok_resp = await client.post(
+            "/api/v1/auth/session",
+            json={"passcode": passcode, "persona": "Global_VP"},
+        )
+        assert ok_resp.status_code == 200
+        body = ok_resp.json()
+        assert body["active_persona"] == "Global_VP"
+        assert set(body["persona_tokens"]) >= {
+            "Global_VP",
+            "APAC_Manager",
+            "EMEA_Analyst",
+            "Auditor_RO",
+        }
+        for minted in body["persona_tokens"].values():
+            assert int(minted.rsplit(".", 2)[1]) == body["expires_at"]
+        verified = verify_persona_token(body["token"], auth_secret)
+        assert verified.persona == "Global_VP"
+
+        # Validation rejects invalid personas and empty passcodes cleanly with 422.
+        assert (
+            await client.post(
+                "/api/v1/auth/session",
+                json={"passcode": passcode, "persona": "NonExistent_Role"},
+            )
+        ).status_code == 422
+        assert (
+            await client.post(
+                "/api/v1/auth/session",
+                json={"passcode": "", "persona": "Global_VP"},
+            )
+        ).status_code == 422
+
+        # Minted token unlocks protected audit endpoint; APAC_Manager token cannot
+        audit_ok = await client.get(
+            "/api/v1/audit/verify",
+            headers={"Authorization": f"Bearer {body['token']}"},
+        )
+        assert audit_ok.status_code != 401
+        assert audit_ok.status_code != 403
+
+        audit_denied = await client.get(
+            "/api/v1/audit/verify",
+            headers={"Authorization": f"Bearer {body['persona_tokens']['APAC_Manager']}"},
+        )
+        assert audit_denied.status_code == 403
+
+        # Non-ASCII Bearer signature must fail closed with HTTP 401 (never 500 TypeError)
+        non_ascii_token = f"Global_VP.{body['expires_at']}.h\u00e9llo"
+        with raises(ValueError):
+            verify_persona_token(non_ascii_token, auth_secret)
+        non_ascii_resp = await client.get(
+            "/api/v1/audit/verify",
+            headers=[(b"authorization", f"Bearer {non_ascii_token}".encode("latin-1"))],
+        )
+        assert non_ascii_resp.status_code == 401
+
+        # Wrong passcode returns 401 and locks out after 10 failures
+        for _ in range(10):
+            bad_resp = await client.post(
+                "/api/v1/auth/session",
+                json={"passcode": "wrong-passcode-attempt", "persona": "Global_VP"},
+                headers={"x-forwarded-for": "203.0.113.9"},
+            )
+            assert bad_resp.status_code == 401
+
+        locked_resp = await client.post(
+            "/api/v1/auth/session",
+            json={"passcode": passcode, "persona": "Global_VP"},
+            headers={"x-forwarded-for": "203.0.113.9"},
+        )
+        assert locked_resp.status_code == 429
+
+        # Multiple/spoofed x-forwarded-for headers or trailing commas cannot bypass throttling
+        spoofed_resp = await client.post(
+            "/api/v1/auth/session",
+            json={"passcode": passcode, "persona": "Global_VP"},
+            headers=[
+                ("x-forwarded-for", "198.51.100.77"),
+                ("x-forwarded-for", "203.0.113.9, "),
+            ],
+        )
+        assert spoofed_resp.status_code == 429
+
+        # IPv6 /64 subnet rotation shares the same throttle bucket
+        for idx in range(10):
+            v6_resp = await client.post(
+                "/api/v1/auth/session",
+                json={"passcode": "wrong-passcode-attempt", "persona": "Global_VP"},
+                headers={"x-forwarded-for": f"2001:db8:abcd:1::{idx + 1}"},
+            )
+            assert v6_resp.status_code == 401
+        v6_locked = await client.post(
+            "/api/v1/auth/session",
+            json={"passcode": passcode, "persona": "Global_VP"},
+            headers={"x-forwarded-for": "2001:db8:abcd:1::beef"},
+        )
+        assert v6_locked.status_code == 429
+    reset_auth_rate_limiter()
+
+
+def test_auth_rate_limiter_eviction_bounds_memory() -> None:
+    """Verify check-only calls do not allocate buckets and failures respect _MAX_TRACKED_CLIENTS."""
+    reset_auth_rate_limiter()
+    _check_rate_limit("203.0.113.1")
+    assert "203.0.113.1" not in _failed_attempts
+
+    for idx in range(_MAX_TRACKED_CLIENTS + 25):
+        _record_failure(f"198.51.{idx // 256}.{idx % 256}")
+    assert len(_failed_attempts) <= _MAX_TRACKED_CLIENTS
+    reset_auth_rate_limiter()

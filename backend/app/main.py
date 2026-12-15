@@ -70,6 +70,7 @@ from app.agents.graph import PipelineDeps, build_sentinel_graph
 from app.agents.llm import create_llm_client
 from app.api.anomalies import router as anomalies_router
 from app.api.audit import router as audit_router
+from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.lakehouse import router as lakehouse_router
 from app.api.semantic import router as semantic_router
@@ -269,6 +270,7 @@ def create_app() -> fastapi.FastAPI:
             "environment": get_settings().environment,
         }
 
+    application.include_router(auth_router)
     application.include_router(chat_router)
     application.include_router(audit_router)
     application.include_router(lakehouse_router)

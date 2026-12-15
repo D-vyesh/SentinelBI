@@ -5,7 +5,14 @@
  */
 import { useQuery } from "@tanstack/react-query";
 
-import { fetchAnomalies, fetchHealth } from "@/lib/api";
+import {
+  fetchAnomalies,
+  fetchAuthStatus,
+  fetchHealth,
+  getBearerToken,
+  shouldRetryQuery,
+} from "@/lib/api";
+import { useCockpitStore } from "@/stores/cockpitStore";
 import type { PersonaId } from "@/types/personas";
 
 export function useApiHealth() {
@@ -17,10 +24,37 @@ export function useApiHealth() {
   });
 }
 
-export function useAnomalies(persona: PersonaId) {
+export function useAuthStatus() {
   return useQuery({
-    queryKey: ["anomalies", persona],
+    queryKey: ["auth", "status"],
+    queryFn: fetchAuthStatus,
+    staleTime: 60_000,
+    retry: 3,
+    refetchInterval: (query) => (query.state.status === "error" ? 3_000 : false),
+  });
+}
+
+export function useApiAuthReady(persona: PersonaId): {
+  ready: boolean;
+  authVersion: number;
+} {
+  const authStatus = useAuthStatus();
+  const authVersion = useCockpitStore((s) => s.authVersion);
+  const authRequired = authStatus.data?.auth_required ?? false;
+  const hasToken = Boolean(getBearerToken(persona));
+  return {
+    ready: authStatus.isSuccess && (!authRequired || hasToken),
+    authVersion,
+  };
+}
+
+export function useAnomalies(persona: PersonaId) {
+  const { ready, authVersion } = useApiAuthReady(persona);
+
+  return useQuery({
+    queryKey: ["anomalies", persona, authVersion],
     queryFn: () => fetchAnomalies(persona),
-    retry: 1,
+    enabled: ready,
+    retry: shouldRetryQuery,
   });
 }

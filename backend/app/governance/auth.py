@@ -33,12 +33,19 @@ from app.governance.personas import UserContext, resolve_persona
 _AUDIT_ALLOWED_ROLES: frozenset[str] = frozenset({"executive", "auditor"})
 
 
-def mint_persona_token(persona: str, secret: str, *, ttl_seconds: int = 3600) -> str:
+def mint_persona_token(
+    persona: str,
+    secret: str,
+    *,
+    ttl_seconds: int = 3600,
+    issued_at: int | None = None,
+) -> str:
     """Mint a short-lived HMAC-SHA256 bearer token bound to a server-defined persona."""
     user = resolve_persona(persona)
     if not secret:
         raise ValueError("Token signing secret cannot be empty")
-    exp_ts = int(time.time()) + ttl_seconds
+    now_ts = issued_at if issued_at is not None else int(time.time())
+    exp_ts = now_ts + ttl_seconds
     payload = f"{user.persona}.{exp_ts}"
     sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{payload}.{sig}"
@@ -62,7 +69,7 @@ def verify_persona_token(token: str, secret: str) -> UserContext:
     expected_sig = hmac.new(
         secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
     ).hexdigest()
-    if not hmac.compare_digest(provided_sig, expected_sig):
+    if not hmac.compare_digest(provided_sig.encode("utf-8"), expected_sig.encode("utf-8")):
         raise ValueError("Invalid bearer token signature")
     return resolve_persona(persona_name)
 

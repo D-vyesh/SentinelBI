@@ -11,6 +11,7 @@ import { AnomaliesPanel } from "@/components/anomalies/AnomaliesPanel";
 import { AuditLedgerTab } from "@/components/audit/AuditLedgerTab";
 import { CopilotWorkspace } from "@/components/copilot/CopilotWorkspace";
 import { GovernanceLineageTab } from "@/components/governance/GovernanceLineageTab";
+import { AuthGateModal } from "@/components/layout/AuthGateModal";
 import { MobileNav } from "@/components/layout/MobileNav";
 import { NAV_ITEM_BY_ID } from "@/components/layout/navigation";
 import { Sidebar } from "@/components/layout/Sidebar";
@@ -53,6 +54,7 @@ export function App(): React.ReactElement {
       </div>
 
       <MobileNav />
+      <AuthGateModal />
     </div>
   );
 }

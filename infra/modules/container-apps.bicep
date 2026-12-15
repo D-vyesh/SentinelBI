@@ -73,6 +73,9 @@ param bindRuntimeKeyVaultSecrets bool = false
 @description('Bind optional Key Vault secret `redis-url` when a managed/external authenticated Redis is configured.')
 param bindRedisKeyVaultSecret bool = false
 
+@description('Bind optional Key Vault secret `cockpit-access-code` for browser passcode sign-in.')
+param bindCockpitAccessCodeSecret bool = false
+
 @description('Standard Azure resource attribution tags.')
 param tags object
 
@@ -189,27 +192,29 @@ var runtimeKvSecrets = bindRuntimeKeyVaultSecrets
     ]
   : []
 
-// Bind provider-specific LLM API key secret only when using external API-key providers;
+// Bind provider-specific LLM and embedding API key secrets only when using external API-key providers;
 // Microsoft Foundry / Azure OpenAI authenticate via User-Assigned Managed Identity.
-var llmProviderKvSecrets = !bindRuntimeKeyVaultSecrets
-  ? []
-  : llmProvider == 'gemini'
-      ? [
-          {
-            name: 'gemini-api-key'
-            keyVaultUrl: '${keyVaultBaseUri}secrets/gemini-api-key'
-            identity: managedIdentity.id
-          }
-        ]
-      : llmProvider == 'groq'
-          ? [
-              {
-                name: 'groq-api-key'
-                keyVaultUrl: '${keyVaultBaseUri}secrets/groq-api-key'
-                identity: managedIdentity.id
-              }
-            ]
-          : []
+var geminiKvSecrets = bindRuntimeKeyVaultSecrets && (llmProvider == 'gemini' || embeddingProvider == 'gemini')
+  ? [
+      {
+        name: 'gemini-api-key'
+        keyVaultUrl: '${keyVaultBaseUri}secrets/gemini-api-key'
+        identity: managedIdentity.id
+      }
+    ]
+  : []
+
+var groqKvSecrets = bindRuntimeKeyVaultSecrets && llmProvider == 'groq'
+  ? [
+      {
+        name: 'groq-api-key'
+        keyVaultUrl: '${keyVaultBaseUri}secrets/groq-api-key'
+        identity: managedIdentity.id
+      }
+    ]
+  : []
+
+var llmProviderKvSecrets = concat(geminiKvSecrets, groqKvSecrets)
 
 var redisKvSecrets = bindRuntimeKeyVaultSecrets && bindRedisKeyVaultSecret
   ? [
@@ -221,7 +226,17 @@ var redisKvSecrets = bindRuntimeKeyVaultSecrets && bindRedisKeyVaultSecret
     ]
   : []
 
-var containerSecrets = concat(baseSecrets, ghcrSecrets, runtimeKvSecrets, llmProviderKvSecrets, redisKvSecrets)
+var cockpitAccessCodeKvSecrets = bindRuntimeKeyVaultSecrets && bindCockpitAccessCodeSecret
+  ? [
+      {
+        name: 'cockpit-access-code'
+        keyVaultUrl: '${keyVaultBaseUri}secrets/cockpit-access-code'
+        identity: managedIdentity.id
+      }
+    ]
+  : []
+
+var containerSecrets = concat(baseSecrets, ghcrSecrets, runtimeKvSecrets, llmProviderKvSecrets, redisKvSecrets, cockpitAccessCodeKvSecrets)
 
 var baseEnvVars = [
   {
@@ -307,32 +322,38 @@ var runtimeKvEnvVars = bindRuntimeKeyVaultSecrets
     ]
   : []
 
-var llmProviderEnvVars = llmProvider == 'gemini' && bindRuntimeKeyVaultSecrets
+var geminiEnvVars = bindRuntimeKeyVaultSecrets && (llmProvider == 'gemini' || embeddingProvider == 'gemini')
   ? [
       {
         name: 'GEMINI_API_KEY'
         secretRef: 'gemini-api-key'
       }
     ]
-  : llmProvider == 'groq' && bindRuntimeKeyVaultSecrets
-      ? [
-          {
-            name: 'GROQ_API_KEY'
-            secretRef: 'groq-api-key'
-          }
-        ]
-      : (llmProvider == 'foundry' || llmProvider == 'azure')
-          ? [
-              {
-                name: 'AZURE_AI_PROJECT_ENDPOINT'
-                value: azureAiProjectEndpoint
-              }
-              {
-                name: 'AZURE_OPENAI_DEPLOYMENT'
-                value: azureOpenAiDeployment
-              }
-            ]
-          : []
+  : []
+
+var groqEnvVars = bindRuntimeKeyVaultSecrets && llmProvider == 'groq'
+  ? [
+      {
+        name: 'GROQ_API_KEY'
+        secretRef: 'groq-api-key'
+      }
+    ]
+  : []
+
+var azureLlmEnvVars = (llmProvider == 'foundry' || llmProvider == 'azure')
+  ? [
+      {
+        name: 'AZURE_AI_PROJECT_ENDPOINT'
+        value: azureAiProjectEndpoint
+      }
+      {
+        name: 'AZURE_OPENAI_DEPLOYMENT'
+        value: azureOpenAiDeployment
+      }
+    ]
+  : []
+
+var llmProviderEnvVars = concat(geminiEnvVars, groqEnvVars, azureLlmEnvVars)
 
 var redisEnvVars = bindRuntimeKeyVaultSecrets && bindRedisKeyVaultSecret
   ? [
@@ -348,7 +369,16 @@ var redisEnvVars = bindRuntimeKeyVaultSecrets && bindRedisKeyVaultSecret
       }
     ]
 
-var containerEnvVars = concat(baseEnvVars, runtimeKvEnvVars, llmProviderEnvVars, redisEnvVars)
+var cockpitAccessCodeEnvVars = bindRuntimeKeyVaultSecrets && bindCockpitAccessCodeSecret
+  ? [
+      {
+        name: 'COCKPIT_ACCESS_CODE'
+        secretRef: 'cockpit-access-code'
+      }
+    ]
+  : []
+
+var containerEnvVars = concat(baseEnvVars, runtimeKvEnvVars, llmProviderEnvVars, redisEnvVars, cockpitAccessCodeEnvVars)
 
 resource containerApp 'Microsoft.App/containerApps@2025-01-01' = {
   name: containerAppName

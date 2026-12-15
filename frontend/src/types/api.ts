@@ -10,6 +10,19 @@ export interface HealthResponse {
   environment?: string;
 }
 
+export interface AuthStatusResponse {
+  auth_required: boolean;
+  passcode_login_enabled: boolean;
+  environment: string;
+}
+
+export interface AuthSessionResponse {
+  active_persona: string;
+  token: string;
+  expires_at: number;
+  persona_tokens: Record<string, string>;
+}
+
 export interface AnomalyAlertItem {
   alert_id: number;
   detected_at: string;

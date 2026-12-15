@@ -13,6 +13,8 @@ import type {
   AnomalyScanResponse,
   AuditLedgerPage,
   AuditVerificationResult,
+  AuthSessionResponse,
+  AuthStatusResponse,
   GovernanceReport,
   HealthResponse,
   LineageDAG,
@@ -40,6 +42,13 @@ export class ApiError extends Error {
   }
 }
 
+export function shouldRetryQuery(failureCount: number, error: unknown): boolean {
+  if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+    return false;
+  }
+  return failureCount < 1;
+}
+
 async function parseErrorDetail(res: Response): Promise<string> {
   try {
     const body = (await res.json()) as Record<string, unknown>;
@@ -55,12 +64,118 @@ async function parseErrorDetail(res: Response): Promise<string> {
   return res.statusText || `HTTP ${res.status}`;
 }
 
-export function getBearerToken(): string | null {
+const TOKEN_STORAGE_KEY = "sentinelbi_bearer_token";
+const PERSONA_TOKENS_STORAGE_KEY = "sentinelbi_persona_tokens";
+export const AUTH_REQUIRED_EVENT = "sentinelbi:auth-required";
+
+export interface ParsedPersonaToken {
+  persona: string;
+  expiresAt: number;
+}
+
+export function parsePersonaToken(token: string): ParsedPersonaToken | null {
+  const trimmed = token.trim();
+  const lastDot = trimmed.lastIndexOf(".");
+  if (lastDot <= 0) return null;
+  const beforeSig = trimmed.slice(0, lastDot);
+  const secondLastDot = beforeSig.lastIndexOf(".");
+  if (secondLastDot <= 0) return null;
+
+  const persona = beforeSig.slice(0, secondLastDot).trim();
+  const expRaw = beforeSig.slice(secondLastDot + 1).trim();
+  const expiresAt = Number.parseInt(expRaw, 10);
+  if (!persona || !Number.isFinite(expiresAt) || expiresAt <= 0) {
+    return null;
+  }
+  return { persona, expiresAt };
+}
+
+export function isTokenValid(token: string, expectedPersona?: PersonaId): boolean {
+  const parsed = parsePersonaToken(token);
+  if (!parsed) return false;
+  if (parsed.expiresAt * 1000 <= Date.now() + 10_000) return false;
+  if (expectedPersona && parsed.persona !== expectedPersona) return false;
+  return true;
+}
+
+function readPersonaTokenMap(): Record<string, string> {
   try {
-    const token = window.sessionStorage.getItem("sentinelbi_bearer_token");
-    return token && token.trim().length > 0 ? token.trim() : null;
+    const raw = window.sessionStorage.getItem(PERSONA_TOKENS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "string" && isTokenValid(v)) {
+        out[k] = v.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function getBearerToken(expectedPersona?: PersonaId): string | null {
+  try {
+    if (expectedPersona) {
+      const mapToken = readPersonaTokenMap()[expectedPersona];
+      if (mapToken && isTokenValid(mapToken, expectedPersona)) {
+        return mapToken;
+      }
+    }
+    const token = window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    if (!token || !token.trim()) return null;
+    const trimmed = token.trim();
+    if (!isTokenValid(trimmed, expectedPersona)) {
+      return null;
+    }
+    return trimmed;
   } catch {
     return null;
+  }
+}
+
+export function storeSessionTokens(
+  activeToken: string,
+  personaTokens?: Record<string, string>,
+): void {
+  try {
+    window.sessionStorage.setItem(TOKEN_STORAGE_KEY, activeToken.trim());
+    if (personaTokens) {
+      window.sessionStorage.setItem(
+        PERSONA_TOKENS_STORAGE_KEY,
+        JSON.stringify(personaTokens),
+      );
+    }
+  } catch {
+    // Ignore storage unavailability in locked-down browser contexts.
+  }
+}
+
+export function activateTokenForPersona(persona: PersonaId): boolean {
+  const token = getBearerToken(persona);
+  if (!token) return false;
+  try {
+    window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } catch {
+    // Ignore storage unavailability.
+  }
+  return true;
+}
+
+export function clearSessionTokens(): void {
+  try {
+    window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    window.sessionStorage.removeItem(PERSONA_TOKENS_STORAGE_KEY);
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
+
+export function notifyAuthRequired(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT));
   }
 }
 
@@ -73,8 +188,8 @@ async function apiFetchJson<T>(
   if (!headers.has("Accept")) {
     headers.set("Accept", "application/json");
   }
-  if (url.startsWith("/api/v1/")) {
-    const bearer = getBearerToken();
+  if (url.startsWith("/api/v1/") && !url.startsWith("/api/v1/auth/")) {
+    const bearer = getBearerToken(persona);
     if (bearer && !headers.has("Authorization")) {
       headers.set("Authorization", `Bearer ${bearer}`);
     }
@@ -89,6 +204,10 @@ async function apiFetchJson<T>(
   });
 
   if (!response.ok) {
+    if (response.status === 401 && !url.startsWith("/api/v1/auth/")) {
+      clearSessionTokens();
+      notifyAuthRequired();
+    }
     const detail = await parseErrorDetail(response);
     throw new ApiError(response.status, detail);
   }
@@ -98,6 +217,21 @@ async function apiFetchJson<T>(
 
 export function fetchHealth(): Promise<HealthResponse> {
   return apiFetchJson<HealthResponse>("/health");
+}
+
+export function fetchAuthStatus(): Promise<AuthStatusResponse> {
+  return apiFetchJson<AuthStatusResponse>("/api/v1/auth/status");
+}
+
+export function createAuthSession(
+  passcode: string,
+  persona: PersonaId,
+): Promise<AuthSessionResponse> {
+  return apiFetchJson<AuthSessionResponse>("/api/v1/auth/session", undefined, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ passcode, persona }),
+  });
 }
 
 export function fetchAnomalies(
@@ -159,7 +293,7 @@ export async function downloadSemanticExport(
   const exportHeaders: Record<string, string> = {
     "x-sentinel-persona": persona,
   };
-  const bearer = getBearerToken();
+  const bearer = getBearerToken(persona);
   if (bearer) {
     exportHeaders.Authorization = `Bearer ${bearer}`;
   }
@@ -170,6 +304,10 @@ export async function downloadSemanticExport(
     },
   );
   if (!response.ok) {
+    if (response.status === 401) {
+      clearSessionTokens();
+      notifyAuthRequired();
+    }
     const detail = await parseErrorDetail(response);
     throw new ApiError(response.status, detail);
   }

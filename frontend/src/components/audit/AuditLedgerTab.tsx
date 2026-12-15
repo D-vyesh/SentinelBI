@@ -40,7 +40,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/state";
-import { ApiError, fetchAuditLedger, verifyAuditChain } from "@/lib/api";
+import { useApiAuthReady } from "@/hooks/useCockpitQueries";
+import {
+  ApiError,
+  fetchAuditLedger,
+  shouldRetryQuery,
+  verifyAuditChain,
+} from "@/lib/api";
 import { ledgerStatusVariant, toSentenceCase } from "@/lib/severity";
 import { cn, formatRegionList } from "@/lib/utils";
 import { useCockpitStore } from "@/stores/cockpitStore";
@@ -246,6 +252,7 @@ export function AuditLedgerTab(): React.ReactElement {
   const activePersona = useCockpitStore((s) => s.activePersona);
   const setActivePersona = useCockpitStore((s) => s.setActivePersona);
   const personaMeta = getPersonaDefinition(activePersona);
+  const { ready: apiReady, authVersion } = useApiAuthReady(activePersona);
 
   const [personaFilter, setPersonaFilter] = useState<string>("ALL");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
@@ -262,8 +269,9 @@ export function AuditLedgerTab(): React.ReactElement {
       personaFilter,
       statusFilter,
       offset,
+      authVersion,
     ],
-    enabled: personaMeta.canViewAuditLedger,
+    enabled: personaMeta.canViewAuditLedger && apiReady,
     queryFn: () =>
       fetchAuditLedger(activePersona, {
         limit: PAGE_SIZE,
@@ -271,10 +279,7 @@ export function AuditLedgerTab(): React.ReactElement {
         personaFilter,
         statusFilter,
       }),
-    retry: (failureCount, error) => {
-      if (error instanceof ApiError && error.status === 403) return false;
-      return failureCount < 1;
-    },
+    retry: shouldRetryQuery,
   });
 
   const verifyMutation = useMutation({

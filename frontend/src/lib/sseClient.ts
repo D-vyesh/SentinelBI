@@ -11,7 +11,12 @@
  */
 import { createParser, type EventSourceMessage, type ParseError } from "eventsource-parser";
 
-import { getBearerToken, resolveApiUrl } from "@/lib/api";
+import {
+  clearSessionTokens,
+  getBearerToken,
+  notifyAuthRequired,
+  resolveApiUrl,
+} from "@/lib/api";
 import type { PersonaId } from "@/types/personas";
 import type { SentinelSseEvent } from "@/types/sse";
 
@@ -80,7 +85,7 @@ export async function streamCopilotChat({
     Accept: "text/event-stream",
     "x-sentinel-persona": persona,
   };
-  const bearer = getBearerToken();
+  const bearer = getBearerToken(persona);
   if (bearer) {
     headers.Authorization = `Bearer ${bearer}`;
   }
@@ -97,6 +102,10 @@ export async function streamCopilotChat({
   });
 
   if (!response.ok) {
+    if (response.status === 401) {
+      clearSessionTokens();
+      notifyAuthRequired();
+    }
     let message = response.statusText || `HTTP ${response.status}`;
     try {
       const errBody = (await response.json()) as Record<string, unknown>;

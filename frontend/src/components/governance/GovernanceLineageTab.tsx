@@ -43,11 +43,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/state";
+import { useApiAuthReady } from "@/hooks/useCockpitQueries";
 import { useElementWidth } from "@/hooks/useElementWidth";
 import {
   downloadSemanticExport,
   fetchSemanticLineage,
   fetchSemanticLint,
+  shouldRetryQuery,
 } from "@/lib/api";
 import { CHART_FONT_FAMILY, CHART_TOOLTIP_BASE } from "@/lib/chartBuilder";
 import { severityAccent, severityBadgeVariant, toSentenceCase } from "@/lib/severity";
@@ -303,6 +305,7 @@ function FindingSeverityBadge({
 
 export function GovernanceLineageTab(): React.ReactElement {
   const activePersona = useCockpitStore((s) => s.activePersona);
+  const { ready: apiReady, authVersion } = useApiAuthReady(activePersona);
   const [selectedMetric, setSelectedMetric] = useState<string>("ALL");
   const [findingSeverity, setFindingSeverity] = useState<string>("ALL");
   const [exportError, setExportError] = useState<string | null>(null);
@@ -311,15 +314,17 @@ export function GovernanceLineageTab(): React.ReactElement {
   );
 
   const lintQuery = useQuery({
-    queryKey: ["semantic", "lint", activePersona],
+    queryKey: ["semantic", "lint", activePersona, authVersion],
     queryFn: () => fetchSemanticLint(activePersona, false),
-    retry: 1,
+    enabled: apiReady,
+    retry: shouldRetryQuery,
   });
 
   const lineageQuery = useQuery({
-    queryKey: ["semantic", "lineage", activePersona, selectedMetric],
+    queryKey: ["semantic", "lineage", activePersona, selectedMetric, authVersion],
     queryFn: () => fetchSemanticLineage(activePersona, selectedMetric),
-    retry: 1,
+    enabled: apiReady,
+    retry: shouldRetryQuery,
   });
 
   const report = lintQuery.data;

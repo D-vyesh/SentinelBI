@@ -97,6 +97,8 @@ class Settings(BaseSettings):
     # Governance, Auth & Semantic Cache settings
     require_api_auth: bool = False
     api_auth_secret: str = ""
+    cockpit_access_code: str = ""
+    trust_proxy_headers: bool = True
     cors_allowed_origins: str = ""
     semantic_cache_distance_threshold: float = 0.08
     semantic_cache_ttl_seconds: int = 900
@@ -123,6 +125,19 @@ class Settings(BaseSettings):
             if self.audit_hmac_secret and self.api_auth_secret == self.audit_hmac_secret:
                 raise ValueError(
                     "API_AUTH_SECRET must be cryptographically distinct from AUDIT_HMAC_SECRET"
+                )
+        stripped_code = self.cockpit_access_code.strip()
+        if stripped_code:
+            if _PLACEHOLDER_MARKER in stripped_code:
+                raise ValueError("COCKPIT_ACCESS_CODE cannot contain CHANGE_ME placeholder")
+            if auth_active and len(stripped_code) < 12:
+                raise ValueError(
+                    "COCKPIT_ACCESS_CODE must be at least 12 characters when API auth is enforced"
+                )
+            if stripped_code in (self.api_auth_secret, self.audit_hmac_secret):
+                raise ValueError(
+                    "COCKPIT_ACCESS_CODE must be distinct from API_AUTH_SECRET and "
+                    "AUDIT_HMAC_SECRET"
                 )
 
         if self.environment == "development":
