@@ -58,6 +58,7 @@ if settings.applicationinsights_connection_string:
 import fastapi
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from psycopg import AsyncConnection
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import AsyncConnectionPool
@@ -134,7 +135,12 @@ async def _app_lifespan(application: fastapi.FastAPI) -> AsyncIterator[None]:
                 )
             )
             await checkpoint_pool.open(wait=True)
-            checkpointer = AsyncPostgresSaver(checkpoint_pool)
+            checkpointer = AsyncPostgresSaver(
+                checkpoint_pool,
+                serde=JsonPlusSerializer(
+                    allowed_msgpack_modules=[("app.governance.personas", "UserContext")]
+                ),
+            )
             await checkpointer.setup()
         except Exception:
             logger.warning(

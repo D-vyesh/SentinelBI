@@ -9,9 +9,15 @@ from typing import Any
 from httpx import ASGITransport, AsyncClient
 
 from app.agents.graph import PipelineDeps, build_sentinel_graph
-from app.agents.llm import DeterministicLocalLlmClient
+from app.agents.llm import (
+    DeterministicLocalLlmClient,
+    LlmProviderUnavailableError,
+    LlmRateLimitError,
+)
+from app.agents.schemas import IntentDecision, SqlDraft, VizAndNarrative
 from app.core.config import Settings
 from app.finops.optimizer import FinOpsOptimizer
+from app.governance.personas import UserContext
 from app.governance.sql_firewall import SqlFirewall
 from app.main import create_app
 
@@ -110,3 +116,134 @@ async def test_lakehouse_snapshots_endpoint_returns_parity() -> None:
         assert data["snapshot_count"] >= 1
         assert data["duckdb_row_count"] == 500_050
         assert len(data["snapshots"]) == data["snapshot_count"]
+
+
+async def test_chat_stream_emits_clean_rate_limit_sse_error() -> None:
+    """Verify upstream 429 rate-limit errors emit LLM_RATE_LIMITED instead of generic 500 error."""
+
+    class _ExhaustedLlm:
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            return IntentDecision(
+                intent="analytics",
+                needs_sql=True,
+                metric_hints=[],
+                rationale="test",
+            )
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            raise LlmRateLimitError(
+                "All configured LLM providers are currently rate-limited. Please retry in ~60s.",
+                retry_after_seconds=60.0,
+            )
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            raise AssertionError("Should not reach narrative synthesis")
+
+    test_app = create_app()
+    deps = PipelineDeps(
+        settings=Settings(environment="development", llm_provider="local"),
+        app_engine=None,
+        reader_engine=None,
+        retriever=None,
+        firewall=SqlFirewall.from_default_catalog(),
+        optimizer=FinOpsOptimizer(),
+        cache=None,
+        llm=_ExhaustedLlm(),
+    )
+    test_app.state.sentinel_graph = build_sentinel_graph(deps)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=test_app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.post(
+            "/api/v1/chat/stream",
+            json={"prompt": "Show APAC revenue", "persona": "APAC_Manager"},
+        )
+        assert resp.status_code == 200
+        events = _parse_sse_wire(resp.text)
+        err_events = [data for name, data in events if name == "error"]
+        assert len(err_events) == 1
+        assert err_events[0]["code"] == "LLM_RATE_LIMITED"
+        assert "rate-limited" in err_events[0]["message"].lower()
+        assert events[-1][0] == "done"
+
+
+async def test_chat_stream_surfaces_llm_provider_unavailable_error_cleanly() -> None:
+    """When all LLM providers are unreachable, emit LLM_PROVIDER_UNAVAILABLE SSE error."""
+
+    class _UnreachableLlm:
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            return IntentDecision(
+                intent="analytics",
+                needs_sql=True,
+                metric_hints=[],
+                rationale="test",
+            )
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            raise LlmProviderUnavailableError(
+                "All configured LLM providers are currently unreachable or unavailable."
+            )
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            raise AssertionError("Should not reach narrative synthesis")
+
+    test_app = create_app()
+    deps = PipelineDeps(
+        settings=Settings(environment="development", llm_provider="local"),
+        app_engine=None,
+        reader_engine=None,
+        retriever=None,
+        firewall=SqlFirewall.from_default_catalog(),
+        optimizer=FinOpsOptimizer(),
+        cache=None,
+        llm=_UnreachableLlm(),
+    )
+    test_app.state.sentinel_graph = build_sentinel_graph(deps)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=test_app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.post(
+            "/api/v1/chat/stream",
+            json={"prompt": "Show APAC revenue", "persona": "APAC_Manager"},
+        )
+        assert resp.status_code == 200
+        events = _parse_sse_wire(resp.text)
+        err_events = [data for name, data in events if name == "error"]
+        assert len(err_events) == 1
+        assert err_events[0]["code"] == "LLM_PROVIDER_UNAVAILABLE"
+        assert "unreachable" in err_events[0]["message"].lower()
+        assert events[-1][0] == "done"

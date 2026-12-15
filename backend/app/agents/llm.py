@@ -29,6 +29,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from langchain_openai import ChatOpenAI
@@ -41,9 +43,115 @@ from app.governance.personas import UserContext
 logger = logging.getLogger("sentinelbi.agents.llm")
 
 _SchemaT = TypeVar("_SchemaT", bound=BaseModel)
+_ResultT = TypeVar("_ResultT")
 
 _GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 _GROQ_OPENAI_BASE_URL = "https://api.groq.com/openai/v1"
+_RATE_LIMIT_COOLDOWN_SECONDS = 60.0
+_TRANSIENT_ERROR_COOLDOWN_SECONDS = 30.0
+_TRANSIENT_HTTP_STATUS_CODES = frozenset({408, 500, 502, 503, 504, 529})
+_TRANSIENT_ERROR_NAME_TOKENS = (
+    "connecterror",
+    "connectionerror",
+    "timeout",
+    "internalservererror",
+    "serviceunavailable",
+    "badgateway",
+    "readerror",
+    "writeerror",
+    "remoteprotocolerror",
+    "poolerror",
+    "sslerror",
+)
+_RETRY_AFTER_RE = re.compile(
+    r"try again in\s+(?:(?P<mins>\d+)m)?(?:(?P<secs>\d+(?:\.\d+)?)s)?",
+    re.IGNORECASE,
+)
+
+
+class LlmRateLimitError(RuntimeError):
+    """Raised when all configured LLM providers return HTTP 429 rate-limit errors."""
+
+    def __init__(self, message: str, *, retry_after_seconds: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+
+
+class LlmProviderUnavailableError(RuntimeError):
+    """Raised when all configured LLM providers fail due to network, timeout, or 5xx errors."""
+
+
+def is_rate_limit_error(exc: BaseException) -> bool:
+    """Return True if *exc* (or its causal chain) represents an upstream HTTP 429 rate limit."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, LlmRateLimitError):
+            return True
+        if getattr(cur, "status_code", None) == 429:
+            return True
+        cls_name = type(cur).__name__.lower()
+        if "ratelimit" in cls_name:
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def is_transient_provider_error(exc: BaseException) -> bool:
+    """Return True if *exc* (or its causal chain) represents a transient provider/network error."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, (LlmProviderUnavailableError, TimeoutError, ConnectionError)):
+            return True
+        if getattr(cur, "status_code", None) in _TRANSIENT_HTTP_STATUS_CODES:
+            return True
+        cls_name = type(cur).__name__.lower()
+        if any(token in cls_name for token in _TRANSIENT_ERROR_NAME_TOKENS):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _is_json_validation_error(exc: BaseException) -> bool:
+    """Return True if *exc* represents an upstream HTTP 400 JSON-schema validation failure."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        msg = str(cur).lower()
+        if (
+            "failed to validate json" in msg
+            or "json_validate_failed" in msg
+            or "failed_generation" in msg
+        ):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _extract_retry_after_seconds(exc: BaseException) -> float | None:
+    """Best-effort parse of retry-after seconds from an upstream 429 exception."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is not None:
+        raw_header = headers.get("retry-after") or headers.get("Retry-After")
+        if raw_header:
+            try:
+                return max(1.0, float(raw_header))
+            except ValueError:
+                pass
+    match = _RETRY_AFTER_RE.search(str(exc))
+    if match:
+        mins = float(match.group("mins") or 0.0)
+        secs = float(match.group("secs") or 0.0)
+        total = mins * 60.0 + secs
+        if total > 0:
+            return total
+    return None
+
 
 _RAW_SQL_PREFIX_RE = re.compile(
     r"^\s*(?:WITH|SELECT|INSERT|UPDATE|DELETE|DROP|TRUNCATE|COPY|ALTER|CREATE)\b",
@@ -275,9 +383,9 @@ class OpenAICompatibleLlmClient:
             api_key=SecretStr(api_key),
             base_url=base_url,
             temperature=0.0,
-            max_completion_tokens=1500,
+            max_completion_tokens=4096,
             timeout=timeout_seconds,
-            max_retries=3,
+            max_retries=1,
         )
 
     async def _invoke_structured(
@@ -286,17 +394,50 @@ class OpenAICompatibleLlmClient:
         user_prompt: str,
         schema: type[_SchemaT],
     ) -> _SchemaT:
-        runnable = self._chat_model.with_structured_output(
-            schema,
-            method="json_schema",
-            strict=True,
-        )
-        result = await runnable.ainvoke(
-            [
-                ("system", system_prompt),
-                ("user", user_prompt),
-            ]
-        )
+        messages = [
+            ("system", system_prompt),
+            ("user", user_prompt),
+        ]
+        try:
+            runnable = self._chat_model.with_structured_output(
+                schema,
+                method="json_schema",
+                strict=True,
+            )
+            result = await runnable.ainvoke(messages)
+        except Exception as exc:
+            if not _is_json_validation_error(exc):
+                raise
+            logger.warning(
+                "Provider '%s' rejected strict json_schema output (400); "
+                "retrying with relaxed json_schema / json_mode",
+                self._provider_name,
+            )
+            try:
+                relaxed = self._chat_model.with_structured_output(
+                    schema,
+                    method="json_schema",
+                    strict=False,
+                )
+                result = await relaxed.ainvoke(messages)
+            except Exception as relaxed_exc:
+                if not _is_json_validation_error(relaxed_exc):
+                    raise
+                schema_fields = ", ".join(schema.model_fields.keys())
+                json_mode = self._chat_model.with_structured_output(
+                    schema,
+                    method="json_mode",
+                )
+                result = await json_mode.ainvoke(
+                    [
+                        (
+                            "system",
+                            f"{system_prompt}\nRespond ONLY with a valid JSON object containing "
+                            f"these exact keys: {schema_fields}.",
+                        ),
+                        ("user", user_prompt),
+                    ]
+                )
         if isinstance(result, schema):
             return result
         return schema.model_validate(result)
@@ -504,51 +645,237 @@ class DeterministicLocalLlmClient:
         )
 
 
-def create_llm_client(settings: Settings) -> BiLlmClient:
-    """Instantiate the configured LLM provider with safe dev fallback to local client."""
-    provider = settings.llm_provider.lower()
+class FallbackLlmClient:
+    """Resilient multi-provider LLM wrapper with 429 and transient connection/5xx failover."""
 
+    def __init__(
+        self,
+        providers: list[tuple[str, BiLlmClient]],
+        *,
+        default_cooldown_seconds: float = _RATE_LIMIT_COOLDOWN_SECONDS,
+        transient_cooldown_seconds: float = _TRANSIENT_ERROR_COOLDOWN_SECONDS,
+    ) -> None:
+        if not providers:
+            raise ValueError("FallbackLlmClient requires at least one provider")
+        self._providers = providers
+        self._default_cooldown = default_cooldown_seconds
+        self._transient_cooldown = transient_cooldown_seconds
+        self._cooldown_until: dict[str, float] = {}
+
+    @property
+    def provider_names(self) -> list[str]:
+        """Return ordered provider names configured in this failover chain."""
+        return [name for name, _ in self._providers]
+
+    async def _call_with_failover(
+        self,
+        invoke: Callable[[BiLlmClient], Awaitable[_ResultT]],
+    ) -> _ResultT:
+        now = time.monotonic()
+        last_retry_after: float | None = None
+        attempted_any = False
+        saw_rate_limit = False
+        saw_transient_error = False
+
+        # Prefer non-cooled-down providers first; if all are in cooldown, still attempt them
+        # in order so callers receive an accurate error or recover early.
+        active = [
+            (name, client)
+            for name, client in self._providers
+            if self._cooldown_until.get(name, 0.0) <= now
+        ]
+        candidates = active if active else self._providers
+
+        for name, client in candidates:
+            attempted_any = True
+            try:
+                return await invoke(client)
+            except Exception as exc:
+                if is_rate_limit_error(exc):
+                    saw_rate_limit = True
+                    retry_after = _extract_retry_after_seconds(exc)
+                    last_retry_after = retry_after
+                    cooldown = min(max(retry_after or self._default_cooldown, 10.0), 600.0)
+                    self._cooldown_until[name] = time.monotonic() + cooldown
+                    logger.warning(
+                        "LLM provider '%s' rate-limited (HTTP 429); cooling down for %.0fs and "
+                        "failing over to next configured provider",
+                        name,
+                        cooldown,
+                    )
+                    continue
+                if is_transient_provider_error(exc):
+                    saw_transient_error = True
+                    cooldown = min(max(self._transient_cooldown, 5.0), 120.0)
+                    self._cooldown_until[name] = time.monotonic() + cooldown
+                    logger.warning(
+                        "LLM provider '%s' failed with transient error (%s); cooling down for "
+                        "%.0fs and failing over to next configured provider",
+                        name,
+                        type(exc).__name__,
+                        cooldown,
+                    )
+                    continue
+                raise
+
+        if attempted_any:
+            if saw_rate_limit and not saw_transient_error:
+                hint = (
+                    f" Please retry in ~{int(last_retry_after)}s."
+                    if last_retry_after is not None
+                    else " Please retry shortly or switch LLM_PROVIDER."
+                )
+                raise LlmRateLimitError(
+                    f"All configured LLM providers are currently rate-limited.{hint}",
+                    retry_after_seconds=last_retry_after,
+                )
+            if saw_transient_error:
+                raise LlmProviderUnavailableError(
+                    "All configured LLM providers are currently unreachable or unavailable. "
+                    "Please check network connectivity or retry shortly."
+                )
+        raise LlmRateLimitError("No LLM providers available.")
+
+    async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+        return await self._call_with_failover(lambda client: client.classify_intent(prompt, user))
+
+    async def generate_sql(
+        self,
+        prompt: str,
+        semantic_context: str,
+        user: UserContext,
+        *,
+        prior_error: str | None = None,
+        prior_sql: str | None = None,
+    ) -> SqlDraft:
+        return await self._call_with_failover(
+            lambda client: client.generate_sql(
+                prompt,
+                semantic_context,
+                user,
+                prior_error=prior_error,
+                prior_sql=prior_sql,
+            )
+        )
+
+    async def synthesize_viz_and_narrative(
+        self,
+        prompt: str,
+        sql: str,
+        columns: list[str],
+        rows: list[dict[str, Any]],
+        finops_summary: str,
+    ) -> VizAndNarrative:
+        return await self._call_with_failover(
+            lambda client: client.synthesize_viz_and_narrative(
+                prompt,
+                sql,
+                columns,
+                rows,
+                finops_summary,
+            )
+        )
+
+
+def _build_remote_provider(
+    provider: str,
+    settings: Settings,
+) -> tuple[str, BiLlmClient] | None:
+    """Build a single remote LLM provider if its required credentials are configured."""
     if provider in {"foundry", "azure"}:
         if settings.azure_ai_project_endpoint and settings.azure_openai_deployment:
-            return FoundryLlmClient(
-                endpoint=settings.azure_ai_project_endpoint,
-                deployment=settings.azure_openai_deployment,
+            return (
+                "foundry",
+                FoundryLlmClient(
+                    endpoint=settings.azure_ai_project_endpoint,
+                    deployment=settings.azure_openai_deployment,
+                ),
             )
-        if settings.environment != "development":
-            raise ValueError(
-                "LLM_PROVIDER=foundry/azure requires AZURE_AI_PROJECT_ENDPOINT "
-                "and AZURE_OPENAI_DEPLOYMENT"
-            )
-        logger.warning(
-            "Foundry endpoint/deployment unset in development; using DeterministicLocalLlmClient"
-        )
-        return DeterministicLocalLlmClient()
-
+        return None
     if provider == "gemini":
         api_key = settings.resolved_gemini_api_key
         if api_key:
-            return OpenAICompatibleLlmClient(
-                api_key=api_key,
-                model=settings.gemini_model,
-                base_url=_GEMINI_OPENAI_BASE_URL,
-                provider_name="gemini",
+            return (
+                "gemini",
+                OpenAICompatibleLlmClient(
+                    api_key=api_key,
+                    model=settings.gemini_model,
+                    base_url=_GEMINI_OPENAI_BASE_URL,
+                    provider_name="gemini",
+                ),
             )
-        if settings.environment != "development":
-            raise ValueError("LLM_PROVIDER=gemini requires GEMINI_API_KEY or GOOGLE_API_KEY")
-        logger.warning("GEMINI_API_KEY unset in development; using DeterministicLocalLlmClient")
-        return DeterministicLocalLlmClient()
-
+        return None
     if provider == "groq":
         if settings.groq_api_key:
-            return OpenAICompatibleLlmClient(
-                api_key=settings.groq_api_key,
-                model=settings.groq_model,
-                base_url=_GROQ_OPENAI_BASE_URL,
-                provider_name="groq",
+            return (
+                "groq",
+                OpenAICompatibleLlmClient(
+                    api_key=settings.groq_api_key,
+                    model=settings.groq_model,
+                    base_url=_GROQ_OPENAI_BASE_URL,
+                    provider_name="groq",
+                ),
             )
-        if settings.environment != "development":
-            raise ValueError("LLM_PROVIDER=groq requires GROQ_API_KEY")
-        logger.warning("GROQ_API_KEY unset in development; using DeterministicLocalLlmClient")
+        return None
+    return None
+
+
+def create_llm_client(settings: Settings) -> BiLlmClient:
+    """Instantiate the configured LLM provider with 429 failover and safe dev fallback."""
+    provider = settings.llm_provider.lower()
+    if provider == "local":
         return DeterministicLocalLlmClient()
 
-    return DeterministicLocalLlmClient()
+    primary = _build_remote_provider(provider, settings)
+    if primary is None:
+        if settings.environment != "development":
+            if provider in {"foundry", "azure"}:
+                raise ValueError(
+                    "LLM_PROVIDER=foundry/azure requires AZURE_AI_PROJECT_ENDPOINT "
+                    "and AZURE_OPENAI_DEPLOYMENT"
+                )
+            if provider == "gemini":
+                raise ValueError("LLM_PROVIDER=gemini requires GEMINI_API_KEY or GOOGLE_API_KEY")
+            if provider == "groq":
+                raise ValueError("LLM_PROVIDER=groq requires GROQ_API_KEY")
+            raise ValueError(f"Unsupported LLM_PROVIDER={provider!r}")
+        logger.warning(
+            "Primary LLM provider '%s' credentials unset in development; "
+            "using DeterministicLocalLlmClient",
+            provider,
+        )
+        return DeterministicLocalLlmClient()
+
+    chain: list[tuple[str, BiLlmClient]] = [primary]
+    canonical_primary = primary[0]
+    if (
+        canonical_primary == "groq"
+        and settings.groq_api_key
+        and settings.groq_fallback_model
+        and settings.groq_fallback_model != settings.groq_model
+    ):
+        chain.append(
+            (
+                f"groq:{settings.groq_fallback_model}",
+                OpenAICompatibleLlmClient(
+                    api_key=settings.groq_api_key,
+                    model=settings.groq_fallback_model,
+                    base_url=_GROQ_OPENAI_BASE_URL,
+                    provider_name=f"groq:{settings.groq_fallback_model}",
+                ),
+            )
+        )
+    for secondary_name in ("foundry", "gemini", "groq"):
+        if secondary_name == canonical_primary:
+            continue
+        secondary = _build_remote_provider(secondary_name, settings)
+        if secondary is not None:
+            chain.append(secondary)
+
+    if settings.environment == "development":
+        chain.append(("local", DeterministicLocalLlmClient()))
+
+    if len(chain) == 1:
+        return chain[0][1]
+
+    return FallbackLlmClient(chain)

@@ -7,7 +7,14 @@ from typing import Any
 from sqlalchemy.exc import OperationalError
 
 from app.agents.graph import PipelineDeps, build_sentinel_graph
-from app.agents.llm import DeterministicLocalLlmClient, create_llm_client
+from app.agents.llm import (
+    DeterministicLocalLlmClient,
+    FallbackLlmClient,
+    LlmProviderUnavailableError,
+    LlmRateLimitError,
+    OpenAICompatibleLlmClient,
+    create_llm_client,
+)
 from app.agents.schemas import IntentDecision, SqlDraft, VizAndNarrative, build_echarts_option
 from app.core.config import Settings
 from app.finops.optimizer import FinOpsOptimizer
@@ -321,3 +328,326 @@ async def test_graph_handles_empty_sql_pii_refusal_cleanly() -> None:
     assert final_state["status"] == "BLOCKED"
     assert final_state["violation_code"] == "PII_BLOCKED"
     assert "not cleared" in (final_state.get("blocked_reason") or "").lower()
+
+
+async def test_fallback_llm_client_fails_over_on_429_and_cools_down() -> None:
+    """When primary LLM hits HTTP 429, FallbackLlmClient fails over and cools it down."""
+
+    class _RateLimitedError(Exception):
+        status_code = 429
+
+    class _Always429Llm:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            self.calls += 1
+            raise _RateLimitedError("Rate limit reached. Please try again in 14m24s.")
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            self.calls += 1
+            raise _RateLimitedError("Rate limit reached. Please try again in 14m24s.")
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            self.calls += 1
+            raise _RateLimitedError("Rate limit reached. Please try again in 14m24s.")
+
+    primary = _Always429Llm()
+    fallback = DeterministicLocalLlmClient()
+    client = FallbackLlmClient([("groq", primary), ("local", fallback)])
+
+    user = resolve_persona("APAC_Manager")
+    draft = await client.generate_sql("Show November 2026 revenue", "", user)
+    assert "fact_sales" in draft.sql
+    assert primary.calls == 1
+
+    # Second call during cooldown skips primary immediately without hitting 429 again
+    viz = await client.synthesize_viz_and_narrative(
+        "Show November 2026 revenue",
+        draft.sql,
+        ["region_code", "net_revenue"],
+        [{"region_code": "APAC", "net_revenue": 100.0}],
+        "ok",
+    )
+    assert viz.chart_type in {"bar", "kpi_card", "table"}
+    assert primary.calls == 1
+
+
+async def test_fallback_llm_client_raises_llm_rate_limit_when_all_exhausted() -> None:
+    """When every provider returns 429, raise LlmRateLimitError with parsed retry hint."""
+
+    class _RateLimitedError(Exception):
+        status_code = 429
+
+    class _Always429Llm:
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            raise _RateLimitedError("Rate limit reached. Please try again in 2m30s.")
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            raise _RateLimitedError("Rate limit reached. Please try again in 2m30s.")
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            raise _RateLimitedError("Rate limit reached. Please try again in 2m30s.")
+
+    client = FallbackLlmClient([("groq", _Always429Llm())])
+    try:
+        await client.generate_sql("Show revenue", "", resolve_persona("APAC_Manager"))
+        raise AssertionError("Expected LlmRateLimitError")
+    except LlmRateLimitError as exc:
+        assert exc.retry_after_seconds == 150.0
+        assert "150s" in str(exc)
+
+
+def test_create_llm_client_failover_chain_excludes_local_in_prod() -> None:
+    dev_settings = Settings(
+        environment="development",
+        llm_provider="groq",
+        groq_api_key="test-groq-key",
+        gemini_api_key="test-gemini-key",
+    )
+    dev_client = create_llm_client(dev_settings)
+    assert isinstance(dev_client, FallbackLlmClient)
+    assert dev_client.provider_names == ["groq", "groq:openai/gpt-oss-20b", "gemini", "local"]
+
+    prod_pw = "x" * 16
+    prod_settings = Settings(
+        environment="production",
+        llm_provider="groq",
+        groq_api_key="test-groq-key",
+        gemini_api_key="test-gemini-key",
+        postgres_password=prod_pw,
+        database_url=f"postgresql+asyncpg://sentinel_app:{prod_pw}@127.0.0.1:5432/sentinelbi",
+        database_url_sync_compatible=f"postgresql://sentinel_app:{prod_pw}@127.0.0.1:5432/sentinelbi",
+        database_uri=f"postgresql://sentinel_reader:{prod_pw}@127.0.0.1:5432/sentinelbi",
+        redis_url=f"redis://:{prod_pw}@127.0.0.1:6379/0",
+        audit_hmac_secret="a" * 32,
+        api_auth_secret="b" * 32,
+    )
+    prod_client = create_llm_client(prod_settings)
+    assert isinstance(prod_client, FallbackLlmClient)
+    assert prod_client.provider_names == ["groq", "groq:openai/gpt-oss-20b", "gemini"]
+
+
+async def test_openai_compatible_client_recovers_from_400_json_validate_failed() -> None:
+    """When strict json_schema returns Groq 400 Failed to validate JSON, fall back cleanly."""
+    calls: list[tuple[str, bool | None]] = []
+
+    class _StubRunnable:
+        def __init__(self, method: str, strict: bool | None) -> None:
+            self._method = method
+            self._strict = strict
+
+        async def ainvoke(self, _messages: Any) -> Any:
+            calls.append((self._method, self._strict))
+            if self._method == "json_schema" and self._strict is True:
+                raise RuntimeError(
+                    "Error code: 400 - Failed to validate JSON. Please adjust your prompt."
+                )
+            return SqlDraft(
+                sql="SELECT region_code FROM dim_regions LIMIT 5",
+                explanation="Recovered via relaxed json_schema",
+            )
+
+    class _StubChatModel:
+        def with_structured_output(
+            self,
+            _schema: Any,
+            *,
+            method: str = "json_schema",
+            strict: bool | None = None,
+        ) -> _StubRunnable:
+            return _StubRunnable(method, strict)
+
+    client = OpenAICompatibleLlmClient(
+        api_key="test-key",
+        model="openai/gpt-oss-20b",
+        base_url="https://api.groq.com/openai/v1",
+        provider_name="groq:openai/gpt-oss-20b",
+    )
+    client._chat_model = _StubChatModel()  # type: ignore[assignment]
+
+    draft = await client.generate_sql(
+        "Show regions",
+        "dim_regions(region_code)",
+        resolve_persona("APAC_Manager"),
+    )
+    assert draft.sql == "SELECT region_code FROM dim_regions LIMIT 5"
+    assert calls == [("json_schema", True), ("json_schema", False)]
+
+
+async def test_fallback_llm_client_fails_over_on_connection_error_and_cools_down() -> None:
+    """When primary hits 429 and secondary hits OpenAIConnectionError, fail over to next."""
+
+    class _RateLimitedError(Exception):
+        status_code = 429
+
+    class _OpenAIConnectionError(Exception):
+        pass
+
+    class _Always429Llm:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            self.calls += 1
+            raise _RateLimitedError("HTTP 429")
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            self.calls += 1
+            raise _RateLimitedError("HTTP 429")
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            self.calls += 1
+            raise _RateLimitedError("HTTP 429")
+
+    class _AlwaysConnectErrorLlm:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            self.calls += 1
+            raise _OpenAIConnectionError("Connection error.")
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            self.calls += 1
+            raise _OpenAIConnectionError("Connection error.")
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            self.calls += 1
+            raise _OpenAIConnectionError("Connection error.")
+
+    primary = _Always429Llm()
+    secondary = _AlwaysConnectErrorLlm()
+    fallback = DeterministicLocalLlmClient()
+    client = FallbackLlmClient(
+        [("groq", primary), ("gemini", secondary), ("local", fallback)],
+        transient_cooldown_seconds=30.0,
+    )
+
+    user = resolve_persona("APAC_Manager")
+    draft = await client.generate_sql("Show November 2026 revenue", "", user)
+    assert "fact_sales" in draft.sql
+    assert primary.calls == 1
+    assert secondary.calls == 1
+
+    # Second call during cooldown skips both failed remote providers immediately
+    viz = await client.synthesize_viz_and_narrative(
+        "Show November 2026 revenue",
+        draft.sql,
+        ["region_code", "net_revenue"],
+        [{"region_code": "APAC", "net_revenue": 100.0}],
+        "ok",
+    )
+    assert viz.chart_type in {"bar", "kpi_card", "table"}
+    assert primary.calls == 1
+    assert secondary.calls == 1
+
+
+async def test_fallback_llm_client_raises_unavailable_when_all_fail_transiently() -> None:
+    """When all configured providers fail with 429/connection errors, raise unavailable error."""
+
+    class _RateLimitedError(Exception):
+        status_code = 429
+
+    class _APIConnectionError(Exception):
+        pass
+
+    class _FailLlm:
+        def __init__(self, exc: Exception) -> None:
+            self._exc = exc
+
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            raise self._exc
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            raise self._exc
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            raise self._exc
+
+    client = FallbackLlmClient(
+        [
+            ("groq", _FailLlm(_RateLimitedError("HTTP 429"))),
+            ("gemini", _FailLlm(_APIConnectionError("TLS handshake failed"))),
+        ]
+    )
+    try:
+        await client.generate_sql("Show revenue", "", resolve_persona("APAC_Manager"))
+        raise AssertionError("Expected LlmProviderUnavailableError")
+    except LlmProviderUnavailableError as exc:
+        assert "unreachable or unavailable" in str(exc).lower()

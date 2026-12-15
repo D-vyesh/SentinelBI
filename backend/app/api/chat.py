@@ -34,6 +34,12 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.agents.graph import PipelineDeps, _chunk_narrative, _record_audit_now
+from app.agents.llm import (
+    LlmProviderUnavailableError,
+    LlmRateLimitError,
+    is_rate_limit_error,
+    is_transient_provider_error,
+)
 from app.governance.auth import resolve_chat_user
 from app.governance.personas import UserContext, resolve_persona
 
@@ -230,16 +236,56 @@ async def stream_chat(
                 intent_out = chunk.get("intent_and_cache")
                 if isinstance(intent_out, dict) and "cache_hit" in intent_out:
                     cache_hit = bool(intent_out["cache_hit"])
-    except Exception:
-        logger.exception("Unhandled error during chat SSE stream (request_id=%s)", request_id)
-        yield ServerSentEvent(
-            event="error",
-            data={
-                "code": "STREAM_INTERNAL_ERROR",
-                "message": "An unexpected error occurred while executing the analytics stream.",
-                "request_id": request_id,
-            },
-        )
+    except Exception as exc:
+        if is_rate_limit_error(exc):
+            logger.warning(
+                "LLM provider rate-limited during chat SSE stream (request_id=%s)", request_id
+            )
+            message = (
+                str(exc)
+                if isinstance(exc, LlmRateLimitError)
+                else "Upstream LLM rate limit reached. Please retry shortly or switch LLM_PROVIDER."
+            )
+            yield ServerSentEvent(
+                event="error",
+                data={
+                    "code": "LLM_RATE_LIMITED",
+                    "message": message,
+                    "request_id": request_id,
+                },
+            )
+        elif is_transient_provider_error(exc):
+            logger.warning(
+                "LLM provider unreachable/unavailable during chat SSE stream (request_id=%s): %s",
+                request_id,
+                type(exc).__name__,
+            )
+            message = (
+                str(exc)
+                if isinstance(exc, LlmProviderUnavailableError)
+                else (
+                    "Upstream LLM provider is temporarily unreachable. "
+                    "Please check network connectivity or retry shortly."
+                )
+            )
+            yield ServerSentEvent(
+                event="error",
+                data={
+                    "code": "LLM_PROVIDER_UNAVAILABLE",
+                    "message": message,
+                    "request_id": request_id,
+                },
+            )
+        else:
+            logger.exception("Unhandled error during chat SSE stream (request_id=%s)", request_id)
+            yield ServerSentEvent(
+                event="error",
+                data={
+                    "code": "STREAM_INTERNAL_ERROR",
+                    "message": "An unexpected error occurred while executing the analytics stream.",
+                    "request_id": request_id,
+                },
+            )
 
     yield ServerSentEvent(
         event="done",

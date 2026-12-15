@@ -88,6 +88,7 @@ class Settings(BaseSettings):
     embedding_dimensions: int = 1536
     groq_api_key: str | None = None
     groq_model: str = "openai/gpt-oss-120b"
+    groq_fallback_model: str | None = "openai/gpt-oss-20b"
 
     # Governance, Auth & Semantic Cache settings
     require_api_auth: bool = False
