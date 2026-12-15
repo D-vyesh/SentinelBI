@@ -164,9 +164,24 @@ jobs:
             --parameters infra/main.bicepparam \
             --query "properties.outputs" \
             --output json)"
-          echo "container_app_url=$(printf '%s' "${outputs}" | jq -r '.AZURE_CONTAINER_APP_URL.value')" >> "$GITHUB_OUTPUT"
-          echo "static_web_app_url=$(printf '%s' "${outputs}" | jq -r '.AZURE_STATIC_WEB_APP_URL.value')" >> "$GITHUB_OUTPUT"
-          echo "static_web_app_name=$(printf '%s' "${outputs}" | jq -r '.AZURE_STATIC_WEB_APP_NAME.value')" >> "$GITHUB_OUTPUT"
+          # Normalize output keys to uppercase because Azure CLI camelCases `AZURE_*` -> `azurE_*`.
+          normalized_outputs="$(printf '%s' "${outputs}" | jq -c 'with_entries(.key |= ascii_upcase)')"
+          container_app_url="$(printf '%s' "${normalized_outputs}" | jq -r '.AZURE_CONTAINER_APP_URL.value // empty')"
+          static_web_app_url="$(printf '%s' "${normalized_outputs}" | jq -r '.AZURE_STATIC_WEB_APP_URL.value // empty')"
+          static_web_app_name="$(printf '%s' "${normalized_outputs}" | jq -r '.AZURE_STATIC_WEB_APP_NAME.value // empty')"
+
+          if [[ -z "${container_app_url}" || "${container_app_url}" == "null" || ! "${container_app_url}" =~ ^https:// ]]; then
+            echo "ERROR: Invalid AZURE_CONTAINER_APP_URL output: '${container_app_url}'" >&2
+            exit 1
+          fi
+          if [[ -z "${static_web_app_url}" || "${static_web_app_url}" == "null" || ! "${static_web_app_url}" =~ ^https:// ]]; then
+            echo "ERROR: Invalid AZURE_STATIC_WEB_APP_URL output: '${static_web_app_url}'" >&2
+            exit 1
+          fi
+
+          echo "container_app_url=${container_app_url}" >> "$GITHUB_OUTPUT"
+          echo "static_web_app_url=${static_web_app_url}" >> "$GITHUB_OUTPUT"
+          echo "static_web_app_name=${static_web_app_name}" >> "$GITHUB_OUTPUT"
 
   deploy-frontend:
     name: Build & Deploy Frontend to Azure Static Web Apps
@@ -188,6 +203,10 @@ jobs:
         env:
           VITE_API_BASE_URL: ${{ needs.deploy-infra.outputs.container_app_url }}
         run: |
+          if [[ -z "${VITE_API_BASE_URL}" || "${VITE_API_BASE_URL}" == "null" || ! "${VITE_API_BASE_URL}" =~ ^https:// ]]; then
+            echo "ERROR: Invalid VITE_API_BASE_URL: '${VITE_API_BASE_URL}'" >&2
+            exit 1
+          fi
           npm ci
           npm run typecheck
           npm run build
@@ -209,6 +228,10 @@ jobs:
         env:
           CONTAINER_APP_URL: ${{ needs.deploy-infra.outputs.container_app_url }}
         run: |
+          if [[ -z "${CONTAINER_APP_URL}" || "${CONTAINER_APP_URL}" == "null" || ! "${CONTAINER_APP_URL}" =~ ^https:// ]]; then
+            echo "ERROR: Invalid CONTAINER_APP_URL: '${CONTAINER_APP_URL}'" >&2
+            exit 1
+          fi
           target="${CONTAINER_APP_URL%/}/health"
           for attempt in $(seq 1 12); do
             if curl -fsS "${target}" | grep -q '"status":"ok"'; then
