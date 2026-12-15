@@ -56,6 +56,7 @@ if settings.applicationinsights_connection_string:
     )
 
 import fastapi
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
@@ -101,19 +102,23 @@ async def _app_lifespan(application: fastapi.FastAPI) -> AsyncIterator[None]:
         f"{runtime_settings.semantic_schema_version}_{runtime_settings.sql_firewall_pii_mode}"
     )
     cache: RbacSemanticCache | None = None
-    try:
-        cache = await RbacSemanticCache.create(
-            redis_url=runtime_settings.redis_url,
-            embedding_provider=embedding_provider,
-            distance_threshold=runtime_settings.semantic_cache_distance_threshold,
-            ttl_seconds=runtime_settings.semantic_cache_ttl_seconds,
-            schema_version=effective_schema_version,
-        )
-    except Exception:
-        logger.warning(
-            "RedisVL semantic cache unavailable during startup; continuing without semantic cache"
-        )
-        cache = None
+    if runtime_settings.redis_url.strip():
+        try:
+            cache = await RbacSemanticCache.create(
+                redis_url=runtime_settings.redis_url,
+                embedding_provider=embedding_provider,
+                distance_threshold=runtime_settings.semantic_cache_distance_threshold,
+                ttl_seconds=runtime_settings.semantic_cache_ttl_seconds,
+                schema_version=effective_schema_version,
+            )
+        except Exception:
+            logger.warning(
+                "RedisVL semantic cache unavailable during startup; "
+                "continuing without semantic cache"
+            )
+            cache = None
+    else:
+        logger.info("REDIS_URL is empty; running without RedisVL semantic cache")
 
     async with AsyncExitStack() as exit_stack:
         checkpointer: AsyncPostgresSaver | None = None
@@ -203,6 +208,24 @@ def create_app() -> fastapi.FastAPI:
         openapi_url="/openapi.json" if is_dev else None,
         lifespan=_app_lifespan,
     )
+
+    cors_origins = runtime_settings.resolved_cors_origins
+    if cors_origins:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "Accept",
+                "X-Sentinel-Persona",
+                "X-Request-Id",
+            ],
+            expose_headers=["x-request-id"],
+            max_age=600,
+        )
 
     @application.middleware("http")
     async def attach_request_id(

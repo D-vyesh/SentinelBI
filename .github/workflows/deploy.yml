@@ -1,0 +1,221 @@
+name: SentinelBI Azure Deploy
+
+on:
+  push:
+    branches: ["main"]
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target deployment environment"
+        required: true
+        default: "production"
+        type: choice
+        options:
+          - staging
+          - production
+      dry_run:
+        description: "Run Bicep what-if only without mutating Azure resources"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.environment || 'production' }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME_SUFFIX: sentinelbi-backend
+
+jobs:
+  build-and-push:
+    name: Build & Push Backend Image to GHCR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_ref: ${{ steps.emit.outputs.image_ref }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute lowercase GHCR image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE_NAME_SUFFIX }}
+          tags: |
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable={{is_default_branch}}
+      - name: Build and push production backend image
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Emit immutable image reference
+        id: emit
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          lower_owner="$(printf '%s' "${REPO_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "image_ref=${REGISTRY}/${lower_owner}/${IMAGE_NAME_SUFFIX}@${IMAGE_DIGEST}" >> "$GITHUB_OUTPUT"
+
+  deploy-infra:
+    name: Provision Azure WAF Infrastructure (Bicep)
+    runs-on: ubuntu-latest
+    needs: [build-and-push]
+    environment: ${{ inputs.environment || 'production' }}
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      container_app_url: ${{ steps.deploy.outputs.container_app_url }}
+      static_web_app_url: ${{ steps.deploy.outputs.static_web_app_url }}
+      static_web_app_name: ${{ steps.deploy.outputs.static_web_app_name }}
+      runtime_secrets_bound: ${{ vars.BIND_RUNTIME_KV_SECRETS || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Azure OIDC login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Validate Bicep compilation
+        run: |
+          az bicep version || az bicep install
+          az bicep build --file infra/main.bicep --outfile /tmp/sentinelbi-main.json
+          az bicep lint --file infra/main.bicep
+      - name: Ensure Azure Resource Group exists
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_LOCATION: ${{ vars.AZURE_LOCATION || 'eastus2' }}
+          TARGET_ENV: ${{ inputs.environment || 'production' }}
+        run: |
+          az group create \
+            --name "${AZURE_RESOURCE_GROUP}" \
+            --location "${AZURE_LOCATION}" \
+            --tags project=SentinelBI env="${TARGET_ENV}"
+      - name: Preview Azure infrastructure changes (what-if)
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_ENV_NAME: ${{ inputs.environment || 'production' }}
+          SENTINELBI_APP_ENVIRONMENT: ${{ inputs.environment || 'production' }}
+          AZURE_LOCATION: ${{ vars.AZURE_LOCATION || 'eastus2' }}
+          AZURE_SWA_LOCATION: ${{ vars.AZURE_SWA_LOCATION || 'eastus2' }}
+          SENTINELBI_CONTAINER_IMAGE: ${{ needs.build-and-push.outputs.image_ref }}
+          AZURE_POSTGRES_ADMIN_LOGIN: ${{ vars.AZURE_POSTGRES_ADMIN_LOGIN || 'sentineladmin' }}
+          AZURE_POSTGRES_ADMIN_PASSWORD: ${{ secrets.AZURE_POSTGRES_ADMIN_PASSWORD }}
+          AZURE_DEPLOYER_PRINCIPAL_ID: ${{ vars.AZURE_DEPLOYER_PRINCIPAL_ID || '' }}
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'gemini' }}
+          EMBEDDING_PROVIDER: ${{ vars.EMBEDDING_PROVIDER || 'auto' }}
+          AZURE_AI_PROJECT_ENDPOINT: ${{ vars.AZURE_AI_PROJECT_ENDPOINT || '' }}
+          AZURE_OPENAI_DEPLOYMENT: ${{ vars.AZURE_OPENAI_DEPLOYMENT || '' }}
+          BIND_RUNTIME_KV_SECRETS: ${{ vars.BIND_RUNTIME_KV_SECRETS || 'false' }}
+          BIND_REDIS_KV_SECRET: ${{ vars.BIND_REDIS_KV_SECRET || 'false' }}
+        run: |
+          # Pass secrets via env + infra/main.bicepparam (never via CLI --parameters argv)
+          az deployment group what-if \
+            --resource-group "${AZURE_RESOURCE_GROUP}" \
+            --parameters infra/main.bicepparam
+      - name: Deploy Bicep stack to Azure
+        id: deploy
+        if: ${{ !inputs.dry_run }}
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_ENV_NAME: ${{ inputs.environment || 'production' }}
+          SENTINELBI_APP_ENVIRONMENT: ${{ inputs.environment || 'production' }}
+          AZURE_LOCATION: ${{ vars.AZURE_LOCATION || 'eastus2' }}
+          AZURE_SWA_LOCATION: ${{ vars.AZURE_SWA_LOCATION || 'eastus2' }}
+          SENTINELBI_CONTAINER_IMAGE: ${{ needs.build-and-push.outputs.image_ref }}
+          AZURE_POSTGRES_ADMIN_LOGIN: ${{ vars.AZURE_POSTGRES_ADMIN_LOGIN || 'sentineladmin' }}
+          AZURE_POSTGRES_ADMIN_PASSWORD: ${{ secrets.AZURE_POSTGRES_ADMIN_PASSWORD }}
+          AZURE_DEPLOYER_PRINCIPAL_ID: ${{ vars.AZURE_DEPLOYER_PRINCIPAL_ID || '' }}
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'gemini' }}
+          EMBEDDING_PROVIDER: ${{ vars.EMBEDDING_PROVIDER || 'auto' }}
+          AZURE_AI_PROJECT_ENDPOINT: ${{ vars.AZURE_AI_PROJECT_ENDPOINT || '' }}
+          AZURE_OPENAI_DEPLOYMENT: ${{ vars.AZURE_OPENAI_DEPLOYMENT || '' }}
+          BIND_RUNTIME_KV_SECRETS: ${{ vars.BIND_RUNTIME_KV_SECRETS || 'false' }}
+          BIND_REDIS_KV_SECRET: ${{ vars.BIND_REDIS_KV_SECRET || 'false' }}
+        run: |
+          outputs="$(az deployment group create \
+            --name "sentinelbi-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" \
+            --resource-group "${AZURE_RESOURCE_GROUP}" \
+            --parameters infra/main.bicepparam \
+            --query "properties.outputs" \
+            --output json)"
+          echo "container_app_url=$(printf '%s' "${outputs}" | jq -r '.AZURE_CONTAINER_APP_URL.value')" >> "$GITHUB_OUTPUT"
+          echo "static_web_app_url=$(printf '%s' "${outputs}" | jq -r '.AZURE_STATIC_WEB_APP_URL.value')" >> "$GITHUB_OUTPUT"
+          echo "static_web_app_name=$(printf '%s' "${outputs}" | jq -r '.AZURE_STATIC_WEB_APP_NAME.value')" >> "$GITHUB_OUTPUT"
+
+  deploy-frontend:
+    name: Build & Deploy Frontend to Azure Static Web Apps
+    runs-on: ubuntu-latest
+    needs: [deploy-infra]
+    if: ${{ !inputs.dry_run }}
+    environment: ${{ inputs.environment || 'production' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install, typecheck & build React 19 cockpit
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: ${{ needs.deploy-infra.outputs.container_app_url }}
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Deploy dist to Azure Static Web Apps (Free Tier)
+        uses: Azure/static-web-apps-deploy@v1
+        with:
+          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}
+          action: "upload"
+          app_location: "frontend/dist"
+          skip_app_build: true
+
+  smoke-verify:
+    name: Post-Deploy Container App Health Verification
+    runs-on: ubuntu-latest
+    needs: [deploy-infra, deploy-frontend]
+    if: ${{ !inputs.dry_run && needs.deploy-infra.outputs.runtime_secrets_bound == 'true' }}
+    steps:
+      - name: Verify Container App /health endpoint (handles scale-from-zero cold start)
+        env:
+          CONTAINER_APP_URL: ${{ needs.deploy-infra.outputs.container_app_url }}
+        run: |
+          target="${CONTAINER_APP_URL%/}/health"
+          for attempt in $(seq 1 12); do
+            if curl -fsS "${target}" | grep -q '"status":"ok"'; then
+              echo "SentinelBI Container App healthy at ${target} (attempt ${attempt})"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Health check failed after 12 attempts for ${target}" >&2
+          exit 1

@@ -20,6 +20,7 @@ Integration:
 
 from __future__ import annotations
 
+import re
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -32,6 +33,9 @@ from sqlalchemy.engine import URL, make_url
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ROOT_ENV_FILE = _REPO_ROOT / ".env"
 _PLACEHOLDER_MARKER = "CHANGE_ME"
+_STRICT_HTTPS_ORIGIN_RE = re.compile(r"^https://[A-Za-z0-9.-]+(?::\d+)?$")
+_INSECURE_PG_SSL_MODES = frozenset({"disable", "allow", "prefer"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 class Settings(BaseSettings):
@@ -93,6 +97,7 @@ class Settings(BaseSettings):
     # Governance, Auth & Semantic Cache settings
     require_api_auth: bool = False
     api_auth_secret: str = ""
+    cors_allowed_origins: str = ""
     semantic_cache_distance_threshold: float = 0.08
     semantic_cache_ttl_seconds: int = 900
     semantic_schema_version: str = "v1"
@@ -131,9 +136,17 @@ class Settings(BaseSettings):
             ("DATABASE_URL_SYNC_COMPATIBLE", self.database_url_sync_compatible),
             ("DATABASE_URI", self.database_uri),
         ):
-            pw = make_url(raw_url).password
+            parsed_db = make_url(raw_url)
+            pw = parsed_db.password
             if not pw or _PLACEHOLDER_MARKER in pw:
                 raise ValueError(f"{label} must configure a real password in {self.environment}")
+            ssl_setting = str(
+                parsed_db.query.get("sslmode") or parsed_db.query.get("ssl") or ""
+            ).lower()
+            if ssl_setting in _INSECURE_PG_SSL_MODES:
+                raise ValueError(
+                    f"{label} cannot use insecure TLS mode '{ssl_setting}' in {self.environment}"
+                )
         if not self.postgres_password or _PLACEHOLDER_MARKER in self.postgres_password:
             raise ValueError(f"POSTGRES_PASSWORD cannot be CHANGE_ME in {self.environment}")
         for label, raw_pw in (
@@ -143,21 +156,57 @@ class Settings(BaseSettings):
             if raw_pw is not None and (not raw_pw or _PLACEHOLDER_MARKER in raw_pw):
                 raise ValueError(f"{label} cannot use placeholder values in {self.environment}")
         if self.database_admin_url:
-            admin_pw = make_url(self.database_admin_url).password
+            parsed_admin = make_url(self.database_admin_url)
+            admin_pw = parsed_admin.password
             if not admin_pw or _PLACEHOLDER_MARKER in admin_pw:
                 raise ValueError(
                     f"DATABASE_ADMIN_URL must configure a real password in {self.environment}"
+                )
+            admin_ssl = str(
+                parsed_admin.query.get("sslmode") or parsed_admin.query.get("ssl") or ""
+            ).lower()
+            if admin_ssl in _INSECURE_PG_SSL_MODES:
+                raise ValueError(
+                    f"DATABASE_ADMIN_URL cannot use insecure TLS mode '{admin_ssl}' "
+                    f"in {self.environment}"
                 )
         if len(self.audit_hmac_secret) < 32 or _PLACEHOLDER_MARKER in self.audit_hmac_secret:
             raise ValueError(
                 f"AUDIT_HMAC_SECRET must be at least 32 non-placeholder chars in {self.environment}"
             )
-        redis_pw = make_url(self.redis_url).password
-        if not redis_pw or _PLACEHOLDER_MARKER in redis_pw:
-            raise ValueError(
-                f"REDIS_URL must configure authentication credentials in {self.environment}"
-            )
+        if self.redis_url.strip():
+            parsed_redis = make_url(self.redis_url)
+            redis_pw = parsed_redis.password
+            if not redis_pw or _PLACEHOLDER_MARKER in redis_pw:
+                raise ValueError(
+                    f"REDIS_URL must configure authentication credentials in {self.environment}"
+                )
+            redis_host = (parsed_redis.host or "").lower()
+            if (
+                redis_host
+                and redis_host not in _LOOPBACK_HOSTS
+                and parsed_redis.drivername != "rediss"
+            ):
+                raise ValueError(
+                    f"REDIS_URL must use TLS (rediss://) for remote hosts in {self.environment}"
+                )
+        for origin in self.resolved_cors_origins:
+            if "*" in origin or not _STRICT_HTTPS_ORIGIN_RE.fullmatch(origin):
+                raise ValueError(
+                    f"CORS_ALLOWED_ORIGINS must use explicit https:// origins without wildcards "
+                    f"or paths in {self.environment}"
+                )
         return self
+
+    @property
+    def resolved_cors_origins(self) -> list[str]:
+        """Return parsed, normalized CORS origins (empty list disables cross-origin access)."""
+        origins: list[str] = []
+        for raw in self.cors_allowed_origins.split(","):
+            cleaned = raw.strip().rstrip("/")
+            if cleaned:
+                origins.append(cleaned)
+        return origins
 
     @property
     def resolved_api_auth_secret(self) -> str:
@@ -190,6 +239,9 @@ class Settings(BaseSettings):
         if sys.platform == "win32" and (parsed.host or "").lower() == "localhost":
             parsed = parsed.set(host="127.0.0.1")
         existing_query = dict(parsed.query)
+        if "ssl" in existing_query:
+            ssl_val = existing_query.pop("ssl")
+            existing_query.setdefault("sslmode", ssl_val)
         existing_query.setdefault("options", "-csearch_path=langgraph,public")
         return parsed.set(
             drivername="postgresql",

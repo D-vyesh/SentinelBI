@@ -19,6 +19,15 @@ import type {
 } from "@/types/api";
 import type { PersonaId } from "@/types/personas";
 
+export const API_BASE_URL: string = (
+  import.meta.env.VITE_API_BASE_URL ?? ""
+).replace(/\/+$/, "");
+
+export function resolveApiUrl(path: string): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  return `${API_BASE_URL}${normalizedPath}`;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly detail: string;
@@ -74,7 +83,7 @@ async function apiFetchJson<T>(
     }
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(resolveApiUrl(url), {
     ...init,
     headers,
   });
@@ -155,7 +164,7 @@ export async function downloadSemanticExport(
     exportHeaders.Authorization = `Bearer ${bearer}`;
   }
   const response = await fetch(
-    `/api/v1/semantic/export?format=${encodeURIComponent(format)}`,
+    resolveApiUrl(`/api/v1/semantic/export?format=${encodeURIComponent(format)}`),
     {
       headers: exportHeaders,
     },

@@ -11,7 +11,7 @@
  */
 import { createParser, type EventSourceMessage, type ParseError } from "eventsource-parser";
 
-import { getBearerToken } from "@/lib/api";
+import { getBearerToken, resolveApiUrl } from "@/lib/api";
 import type { PersonaId } from "@/types/personas";
 import type { SentinelSseEvent } from "@/types/sse";
 
@@ -85,7 +85,7 @@ export async function streamCopilotChat({
     headers.Authorization = `Bearer ${bearer}`;
   }
 
-  const response = await fetch("/api/v1/chat/stream", {
+  const response = await fetch(resolveApiUrl("/api/v1/chat/stream"), {
     method: "POST",
     headers,
     body: JSON.stringify({

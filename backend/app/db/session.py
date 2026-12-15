@@ -41,21 +41,37 @@ def _normalize_host(url: URL) -> URL:
 
 
 def to_asyncpg_url(url: str) -> str:
-    """Normalize a PostgreSQL URL to use the asyncpg driver."""
+    """Normalize a PostgreSQL URL for asyncpg (including `sslmode` -> `ssl` translation)."""
     parsed = _normalize_host(make_url(url))
-    return parsed.set(drivername="postgresql+asyncpg").render_as_string(hide_password=False)
+    query = dict(parsed.query)
+    if "sslmode" in query:
+        sslmode = query.pop("sslmode")
+        query.setdefault("ssl", sslmode)
+    return parsed.set(drivername="postgresql+asyncpg", query=query).render_as_string(
+        hide_password=False
+    )
 
 
 def to_psycopg_url(url: str) -> str:
-    """Normalize a PostgreSQL URL to use the SQLAlchemy psycopg driver."""
+    """Normalize a PostgreSQL URL for SQLAlchemy psycopg (`ssl` -> `sslmode` translation)."""
     parsed = _normalize_host(make_url(url))
-    return parsed.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
+    query = dict(parsed.query)
+    if "ssl" in query:
+        ssl_val = query.pop("ssl")
+        query.setdefault("sslmode", ssl_val)
+    return parsed.set(drivername="postgresql+psycopg", query=query).render_as_string(
+        hide_password=False
+    )
 
 
 def to_libpq_url(url: str) -> str:
     """Normalize a PostgreSQL URL to `postgresql://` for direct `psycopg.connect`."""
     parsed = _normalize_host(make_url(url))
-    return parsed.set(drivername="postgresql").render_as_string(hide_password=False)
+    query = dict(parsed.query)
+    if "ssl" in query:
+        ssl_val = query.pop("ssl")
+        query.setdefault("sslmode", ssl_val)
+    return parsed.set(drivername="postgresql", query=query).render_as_string(hide_password=False)
 
 
 def normalize_allowed_regions(allowed_regions: str) -> str:

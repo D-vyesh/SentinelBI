@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import importlib.util
+import secrets
 from pathlib import Path
 
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 from pytest import MonkeyPatch, raises
 
 from app.core.config import Settings
+from app.db.session import to_asyncpg_url, to_libpq_url, to_psycopg_url
+from app.main import create_app
 
 
 async def test_health_endpoint_returns_ok_and_request_id(
@@ -74,3 +77,165 @@ def test_forbidden_retired_libraries_not_installed() -> None:
     assert "azure-ai-inference" not in pyproject_text
     assert "sqlglot[rs]" not in pyproject_text
     assert "sse-starlette" not in pyproject_text
+
+
+def test_postgres_url_tls_query_normalization() -> None:
+    """Verify Azure PostgreSQL `sslmode=require` translates cleanly between asyncpg and psycopg."""
+    dummy_pw = secrets.token_hex(8)
+    azure_pg = (
+        f"postgresql://sentinel_reader:{dummy_pw}"
+        "@psql-demo.postgres.database.azure.com:5432/sentinelbi?sslmode=require"
+    )
+    asyncpg_url = to_asyncpg_url(azure_pg)
+    assert asyncpg_url.startswith("postgresql+asyncpg://")
+    assert "ssl=require" in asyncpg_url
+    assert "sslmode=" not in asyncpg_url
+
+    psycopg_url = to_psycopg_url(asyncpg_url)
+    assert psycopg_url.startswith("postgresql+psycopg://")
+    assert "sslmode=require" in psycopg_url
+    assert "ssl=" not in psycopg_url
+
+    libpq_url = to_libpq_url(asyncpg_url)
+    assert libpq_url.startswith("postgresql://")
+    assert "sslmode=require" in libpq_url
+
+    lg_settings = Settings(database_url_sync_compatible=asyncpg_url)
+    lg_conn = lg_settings.resolved_langgraph_conn_string
+    assert lg_conn.startswith("postgresql://")
+    assert "sslmode=require" in lg_conn
+    assert "ssl=" not in lg_conn
+    assert "search_path" in lg_conn
+
+
+def test_production_settings_cors_and_optional_empty_redis() -> None:
+    """Verify explicit HTTPS CORS allowlisting, TLS enforcement, and empty-Redis opt-out."""
+    dummy_pg = secrets.token_hex(12)
+    dummy_app = secrets.token_hex(12)
+    dummy_rd = secrets.token_hex(12)
+    dummy_redis = secrets.token_hex(12)
+    audit_secret = secrets.token_hex(32)
+    auth_secret = secrets.token_hex(32)
+
+    valid_prod = Settings(
+        environment="production",
+        postgres_password=dummy_pg,
+        database_url=(
+            f"postgresql+asyncpg://sentinel_app:{dummy_app}"
+            "@db.example.com:5432/sentinelbi?ssl=require"
+        ),
+        database_url_sync_compatible=(
+            f"postgresql://sentinel_app:{dummy_app}@db.example.com:5432/sentinelbi?sslmode=require"
+        ),
+        database_uri=(
+            f"postgresql://sentinel_reader:{dummy_rd}"
+            "@db.example.com:5432/sentinelbi?sslmode=require"
+        ),
+        audit_hmac_secret=audit_secret,
+        api_auth_secret=auth_secret,
+        redis_url="",
+        cors_allowed_origins="https://swa-sentinelbi.azurestaticapps.net/",
+    )
+    assert valid_prod.resolved_cors_origins == ["https://swa-sentinelbi.azurestaticapps.net"]
+
+    valid_tls_redis = Settings(
+        environment="production",
+        postgres_password=dummy_pg,
+        database_url=(
+            f"postgresql+asyncpg://sentinel_app:{dummy_app}@db.example.com:5432/sentinelbi"
+        ),
+        database_url_sync_compatible=(
+            f"postgresql://sentinel_app:{dummy_app}@db.example.com:5432/sentinelbi"
+        ),
+        database_uri=f"postgresql://sentinel_reader:{dummy_rd}@db.example.com:5432/sentinelbi",
+        audit_hmac_secret=audit_secret,
+        api_auth_secret=auth_secret,
+        redis_url=f"rediss://:{dummy_redis}@cache.example.com:6380/0",
+    )
+    assert valid_tls_redis.redis_url.startswith("rediss://")
+
+    for bad_origin in ("*", "https://*", "https://*.azurestaticapps.net", "https://a.example/x"):
+        with raises(ValidationError):
+            Settings(
+                environment="production",
+                postgres_password=dummy_pg,
+                database_url=(
+                    f"postgresql+asyncpg://sentinel_app:{dummy_app}@db.example.com:5432/sentinelbi"
+                ),
+                database_url_sync_compatible=(
+                    f"postgresql://sentinel_app:{dummy_app}@db.example.com:5432/sentinelbi"
+                ),
+                database_uri=(
+                    f"postgresql://sentinel_reader:{dummy_rd}@db.example.com:5432/sentinelbi"
+                ),
+                audit_hmac_secret=audit_secret,
+                api_auth_secret=auth_secret,
+                redis_url="",
+                cors_allowed_origins=bad_origin,
+            )
+
+    with raises(ValidationError):
+        Settings(
+            environment="production",
+            postgres_password=dummy_pg,
+            database_url=(
+                f"postgresql+asyncpg://sentinel_app:{dummy_app}"
+                "@db.example.com:5432/sentinelbi?sslmode=disable"
+            ),
+            database_url_sync_compatible=(
+                f"postgresql://sentinel_app:{dummy_app}@db.example.com:5432/sentinelbi"
+            ),
+            database_uri=f"postgresql://sentinel_reader:{dummy_rd}@db.example.com:5432/sentinelbi",
+            audit_hmac_secret=audit_secret,
+            api_auth_secret=auth_secret,
+            redis_url="",
+        )
+
+    with raises(ValidationError):
+        Settings(
+            environment="production",
+            postgres_password=dummy_pg,
+            database_url=(
+                f"postgresql+asyncpg://sentinel_app:{dummy_app}@db.example.com:5432/sentinelbi"
+            ),
+            database_url_sync_compatible=(
+                f"postgresql://sentinel_app:{dummy_app}@db.example.com:5432/sentinelbi"
+            ),
+            database_uri=f"postgresql://sentinel_reader:{dummy_rd}@db.example.com:5432/sentinelbi",
+            audit_hmac_secret=audit_secret,
+            api_auth_secret=auth_secret,
+            redis_url=f"redis://:{dummy_redis}@cache.example.com:6379/0",
+        )
+
+
+async def test_cors_middleware_allows_configured_origin_and_blocks_others(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Verify explicit CORS headers are returned only for configured Static Web App origins."""
+    allowed_origin = "https://swa-sentinelbi.azurestaticapps.net"
+    cors_settings = Settings(environment="development", cors_allowed_origins=allowed_origin)
+    monkeypatch.setattr("app.main.get_settings", lambda: cors_settings)
+    cors_app = create_app()
+
+    async with AsyncClient(
+        transport=ASGITransport(app=cors_app),
+        base_url="http://testserver",
+    ) as client:
+        ok_resp = await client.options(
+            "/health",
+            headers={
+                "Origin": allowed_origin,
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert ok_resp.status_code == 200
+        assert ok_resp.headers.get("access-control-allow-origin") == allowed_origin
+
+        denied_resp = await client.options(
+            "/health",
+            headers={
+                "Origin": "https://evil.example.com",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert denied_resp.headers.get("access-control-allow-origin") is None

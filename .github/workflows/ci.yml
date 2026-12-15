@@ -6,9 +6,16 @@ on:
   pull_request:
     branches: ["main"]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  control-plane-and-compose:
-    name: Control Plane & Compose Validation
+  control-plane-and-iac:
+    name: Control Plane, Compose & Bicep Validation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,9 +29,14 @@ jobs:
         run: |
           docker compose config --quiet
           docker compose --profile lakehouse config --quiet
+      - name: Compile and lint Azure Bicep templates
+        run: |
+          az bicep version || az bicep install
+          az bicep build --file infra/main.bicep --outfile /tmp/sentinelbi-main.json
+          az bicep lint --file infra/main.bicep
 
-  backend:
-    name: Backend Lint, Typecheck & Unit Tests
+  backend-lint-type-unit:
+    name: Backend Ruff, MyPy, CertyFAST & Unit Tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -34,19 +46,125 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - name: Sync dependencies
+      - name: Sync backend dependencies
         run: uv sync --locked
       - name: Ruff lint & format check
         run: |
           uv run ruff check .
           uv run ruff format --check .
-      - name: Mypy typecheck
+      - name: MyPy strict typecheck
         run: uv run mypy app
+      - name: CertyFAST static semantic governance lint
+        run: uv run python -m app.semantic.linter
       - name: Pytest unit suite
         run: uv run pytest tests/unit -v
 
+  backend-rls-and-load-smoke:
+    name: Postgres 18 FORCE RLS, Live CertyFAST & Locust Smoke Gate
+    runs-on: ubuntu-latest
+    needs: [backend-lint-type-unit]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_DB: sentinelbi
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: CHANGE_ME
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d sentinelbi"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=12
+    env:
+      ENVIRONMENT: development
+      POSTGRES_DB: sentinelbi
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: CHANGE_ME
+      POSTGRES_PORT: "5432"
+      DATABASE_URL: postgresql+asyncpg://sentinel_app:CHANGE_ME@127.0.0.1:5432/sentinelbi
+      DATABASE_URL_SYNC_COMPATIBLE: postgresql://sentinel_app:CHANGE_ME@127.0.0.1:5432/sentinelbi
+      DATABASE_URI: postgresql://sentinel_reader:CHANGE_ME@127.0.0.1:5432/sentinelbi
+      REDIS_URL: redis://127.0.0.1:6379/0
+      LLM_PROVIDER: local
+      EMBEDDING_PROVIDER: local
+      REQUIRE_API_AUTH: "false"
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Generate ephemeral per-run HMAC and Auth secrets
+        run: |
+          audit_secret="$(openssl rand -hex 32)"
+          auth_secret="$(openssl rand -hex 32)"
+          echo "::add-mask::${audit_secret}"
+          echo "::add-mask::${auth_secret}"
+          echo "AUDIT_HMAC_SECRET=${audit_secret}" >> "$GITHUB_ENV"
+          echo "API_AUTH_SECRET=${auth_secret}" >> "$GITHUB_ENV"
+      - name: Sync backend dependencies
+        run: uv sync --locked
+      - name: Run Alembic migrations, deterministic seed, hybrid indexer & Iceberg sync
+        run: |
+          uv run alembic upgrade head
+          uv run python -m app.db.seed --seed 42
+          uv run python -m app.semantic.indexer
+          uv run python -m app.lakehouse.sync_iceberg
+      - name: CertyFAST live PostgreSQL semantic lint
+        run: uv run python -m app.semantic.linter --live-db
+      - name: Pytest FORCE RLS, audit ledger & adversarial security suite
+        run: uv run pytest tests/security -v
+      - name: Run LoadFAST headless Locust smoke test
+        run: |
+          mkdir -p ../artifacts
+          uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 2 > ../artifacts/uvicorn-ci.log 2>&1 &
+          UVICORN_PID=$!
+          trap 'kill ${UVICORN_PID} 2>/dev/null || true' EXIT
+
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "${ready}" -ne 1 ]; then
+            cat ../artifacts/uvicorn-ci.log
+            exit 1
+          fi
+
+          uv run locust \
+            -f tests/load/locustfile.py \
+            --headless \
+            -u 10 \
+            -r 5 \
+            --run-time 20s \
+            --host http://127.0.0.1:8000 \
+            --csv ../artifacts/loadfast-ci-smoke
+      - name: Upload LoadFAST smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: loadfast-ci-smoke
+          path: artifacts/loadfast-ci-smoke*.csv
+          if-no-files-found: ignore
+
   frontend:
-    name: Frontend Typecheck & Build
+    name: Frontend Typecheck, Lint & Production Build
     runs-on: ubuntu-latest
     defaults:
       run:
