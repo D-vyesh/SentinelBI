@@ -19,3 +19,6 @@ param azureOpenAiDeployment = readEnvironmentVariable('AZURE_OPENAI_DEPLOYMENT',
 param bindRuntimeKeyVaultSecrets = bool(readEnvironmentVariable('BIND_RUNTIME_KV_SECRETS', 'false'))
 param bindRedisKeyVaultSecret = bool(readEnvironmentVariable('BIND_REDIS_KV_SECRET', 'false'))
 param bindCockpitAccessCodeSecret = bool(readEnvironmentVariable('BIND_COCKPIT_ACCESS_CODE_SECRET', 'false'))
+param bindGroqFallbackKeyVaultSecret = bool(readEnvironmentVariable('BIND_GROQ_FALLBACK_KV_SECRET', 'false'))
+param containerAppMinReplicas = int(readEnvironmentVariable('CONTAINER_APP_MIN_REPLICAS', '1'))
+param containerAppMaxReplicas = int(readEnvironmentVariable('CONTAINER_APP_MAX_REPLICAS', '2'))

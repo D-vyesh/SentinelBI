@@ -37,6 +37,7 @@ import sys
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Any
 
 from app.core.config import get_settings
 
@@ -67,7 +68,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from app.agents.graph import PipelineDeps, build_sentinel_graph
-from app.agents.llm import create_llm_client
+from app.agents.llm import create_llm_client, get_llm_client_status
 from app.api.anomalies import router as anomalies_router
 from app.api.audit import router as audit_router
 from app.api.auth import router as auth_router
@@ -262,13 +263,24 @@ def create_app() -> fastapi.FastAPI:
         )
 
     @application.get("/health", tags=["system"])
-    async def health() -> dict[str, str]:
-        """Liveness check endpoint."""
-        return {
+    async def health() -> dict[str, Any]:
+        """Liveness check endpoint with non-sensitive active LLM failover visibility."""
+        current_settings = get_settings()
+        payload: dict[str, Any] = {
             "status": "ok",
             "service": "sentinelbi",
-            "environment": get_settings().environment,
+            "environment": current_settings.environment,
         }
+        deps = getattr(application.state, "pipeline_deps", None)
+        if deps is not None and getattr(deps, "llm", None) is not None:
+            llm_status = get_llm_client_status(deps.llm)
+            payload["llm_provider"] = llm_status["active_provider"]
+            payload["llm_failover_active"] = bool(llm_status["failover_active"])
+            payload["llm_chain"] = llm_status["providers"]
+        else:
+            payload["llm_provider"] = current_settings.llm_provider
+            payload["llm_failover_active"] = False
+        return payload
 
     application.include_router(auth_router)
     application.include_router(chat_router)

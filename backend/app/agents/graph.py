@@ -49,7 +49,7 @@ from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy.exc import InterfaceError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from app.agents.llm import BiLlmClient
+from app.agents.llm import BiLlmClient, get_request_llm_attribution
 from app.agents.schemas import build_echarts_option
 from app.audit.ledger import append_audit_entry
 from app.audit.schemas import AuditEntryCreate
@@ -104,6 +104,8 @@ class AgentState(TypedDict, total=False):
     audit_recorded: bool
     audit_entry_id: str | None
     audit_hmac: str | None
+    llm_provider: str | None
+    llm_failover_from: str | None
 
 
 @dataclass(slots=True)
@@ -186,6 +188,8 @@ async def _record_audit_now(
     retry_count: int,
     violation_code: str | None,
     masked_count: int,
+    llm_provider: str | None = None,
+    llm_failover_from: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Commit an immutable HMAC-SHA256 audit row shielded from mid-stream cancellation."""
     if deps.app_engine is None:
@@ -199,6 +203,10 @@ async def _record_audit_now(
         "violation_code": violation_code,
         "masked_count": masked_count,
     }
+    if llm_provider:
+        metadata["llm_provider"] = llm_provider
+    if llm_failover_from:
+        metadata["llm_failover_from"] = llm_failover_from
     audit_entry = AuditEntryCreate(
         persona=user.persona,
         role=user.role,
@@ -366,6 +374,8 @@ def build_sentinel_graph(
             "audit_recorded": False,
             "audit_entry_id": None,
             "audit_hmac": None,
+            "llm_provider": None,
+            "llm_failover_from": None,
         }
 
     # Node 2: Hybrid Semantic Schema & KPI Pruner (pgvector HNSW + dual tsvector RRF k=60)
@@ -422,15 +432,28 @@ def build_sentinel_graph(
             prior_error=state.get("last_error"),
             prior_sql=state.get("optimized_sql") or state.get("draft_sql"),
         )
+        served_provider, failover_from = get_request_llm_attribution()
+        resolved_provider = served_provider or state.get("llm_provider")
+        resolved_failover_from = failover_from or state.get("llm_failover_from")
+        stage_detail = draft.explanation[:160]
+        if served_provider and failover_from:
+            stage_detail = (
+                f"{draft.explanation[:120]} [via {served_provider} — failover from {failover_from}]"
+            )
         _emit(
             "stage_update",
             {
                 "stage": "nl2sql_compiler",
                 "status": "completed",
-                "detail": draft.explanation[:160],
+                "detail": stage_detail,
             },
         )
-        return {"draft_sql": draft.sql, "draft_explanation": draft.explanation}
+        return {
+            "draft_sql": draft.sql,
+            "draft_explanation": draft.explanation,
+            "llm_provider": resolved_provider,
+            "llm_failover_from": resolved_failover_from,
+        }
 
     # Node 4: SQLGlot[c] Governance Firewall + FinOps SARGable Optimizer & EXPLAIN JSON
     async def firewall_and_finops(state: AgentState) -> dict[str, Any]:
@@ -472,6 +495,8 @@ def build_sentinel_graph(
                 retry_count=int(state.get("retry_count", 0)),
                 violation_code=code,
                 masked_count=0,
+                llm_provider=state.get("llm_provider"),
+                llm_failover_from=state.get("llm_failover_from"),
             )
             _emit(
                 "stage_update",
@@ -513,6 +538,8 @@ def build_sentinel_graph(
                 retry_count=int(state.get("retry_count", 0)),
                 violation_code=code,
                 masked_count=0,
+                llm_provider=state.get("llm_provider"),
+                llm_failover_from=state.get("llm_failover_from"),
             )
             _emit(
                 "stage_update",
@@ -697,6 +724,8 @@ def build_sentinel_graph(
                 retry_count=retry_count,
                 violation_code="DB_EXECUTION_UNAVAILABLE",
                 masked_count=len(state.get("masked_columns", [])),
+                llm_provider=state.get("llm_provider"),
+                llm_failover_from=state.get("llm_failover_from"),
             )
             _emit(
                 "stage_update",
@@ -757,6 +786,8 @@ def build_sentinel_graph(
                 retry_count=next_retry,
                 violation_code="SQL_EXECUTION_ERROR",
                 masked_count=len(state.get("masked_columns", [])),
+                llm_provider=state.get("llm_provider"),
+                llm_failover_from=state.get("llm_failover_from"),
             )
             _emit(
                 "stage_update",
@@ -801,6 +832,8 @@ def build_sentinel_graph(
             retry_count=retry_count,
             violation_code=None,
             masked_count=len(state.get("masked_columns", [])),
+            llm_provider=state.get("llm_provider"),
+            llm_failover_from=state.get("llm_failover_from"),
         )
 
         _emit(
@@ -845,23 +878,31 @@ def build_sentinel_graph(
             rows,
             state.get("finops_summary", ""),
         )
+        served_provider, failover_from = get_request_llm_attribution()
+        resolved_provider = served_provider or state.get("llm_provider")
+        resolved_failover_from = failover_from or state.get("llm_failover_from")
         option = build_echarts_option(viz, columns, rows)
         _emit("chart_spec", {"title": viz.title, "option": option})
         for chunk in _chunk_narrative(viz.executive_narrative):
             _emit("token", {"text": chunk})
 
+        viz_detail = f"Rendered {viz.chart_type} visualization"
+        if served_provider and failover_from:
+            viz_detail += f" [via {served_provider} — failover from {failover_from}]"
         _emit(
             "stage_update",
             {
                 "stage": "viz_and_narrative",
                 "status": "completed",
-                "detail": f"Rendered {viz.chart_type} visualization",
+                "detail": viz_detail,
             },
         )
         return {
             "chart_title": viz.title,
             "chart_option": option,
             "narrative": viz.executive_narrative,
+            "llm_provider": resolved_provider,
+            "llm_failover_from": resolved_failover_from,
         }
 
     # Node 7: Cryptographic Audit Ledger Append (for BLOCKED/ERROR) & 4-Tag RBAC Cache Write
@@ -899,6 +940,8 @@ def build_sentinel_graph(
                 retry_count=int(state.get("retry_count", 0)),
                 violation_code=state.get("violation_code"),
                 masked_count=len(state.get("masked_columns", [])),
+                llm_provider=state.get("llm_provider"),
+                llm_failover_from=state.get("llm_failover_from"),
             )
 
         # Populate 4-Tag RBAC semantic cache ONLY on fresh ALLOWED executions

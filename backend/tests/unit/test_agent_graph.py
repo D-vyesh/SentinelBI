@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 
 from app.agents.graph import PipelineDeps, build_sentinel_graph
@@ -11,9 +13,12 @@ from app.agents.llm import (
     DeterministicLocalLlmClient,
     FallbackLlmClient,
     LlmProviderUnavailableError,
+    LlmQuotaExceededError,
     LlmRateLimitError,
     OpenAICompatibleLlmClient,
     create_llm_client,
+    get_request_llm_attribution,
+    reset_request_llm_attribution,
 )
 from app.agents.schemas import IntentDecision, SqlDraft, VizAndNarrative, build_echarts_option
 from app.core.config import Settings
@@ -651,3 +656,342 @@ async def test_fallback_llm_client_raises_unavailable_when_all_fail_transiently(
         raise AssertionError("Expected LlmProviderUnavailableError")
     except LlmProviderUnavailableError as exc:
         assert "unreachable or unavailable" in str(exc).lower()
+
+
+def test_create_llm_client_gemini_primary_chains_groq_and_groq_fallback_model() -> None:
+    """When LLM_PROVIDER=gemini with GROQ_API_KEY, chain Gemini -> Groq 120B -> Groq 20B."""
+    dev_settings = Settings(
+        environment="development",
+        llm_provider="gemini",
+        gemini_api_key="test-gemini-key",
+        groq_api_key="test-groq-key",
+    )
+    dev_client = create_llm_client(dev_settings)
+    assert isinstance(dev_client, FallbackLlmClient)
+    assert dev_client.provider_names == ["gemini", "groq", "groq:openai/gpt-oss-20b", "local"]
+    for _name, sub_client in dev_client._providers[:3]:
+        assert isinstance(sub_client, OpenAICompatibleLlmClient)
+        assert sub_client._max_retries == 0
+
+    prod_pw = "x" * 16
+    prod_settings = Settings(
+        environment="production",
+        llm_provider="gemini",
+        gemini_api_key="test-gemini-key",
+        groq_api_key="test-groq-key",
+        postgres_password=prod_pw,
+        database_url=f"postgresql+asyncpg://sentinel_app:{prod_pw}@127.0.0.1:5432/sentinelbi",
+        database_url_sync_compatible=f"postgresql://sentinel_app:{prod_pw}@127.0.0.1:5432/sentinelbi",
+        database_uri=f"postgresql://sentinel_reader:{prod_pw}@127.0.0.1:5432/sentinelbi",
+        redis_url=f"redis://:{prod_pw}@127.0.0.1:6379/0",
+        audit_hmac_secret="a" * 32,
+        api_auth_secret="b" * 32,
+    )
+    prod_client = create_llm_client(prod_settings)
+    assert isinstance(prod_client, FallbackLlmClient)
+    assert prod_client.provider_names == ["gemini", "groq", "groq:openai/gpt-oss-20b"]
+    assert isinstance(prod_client._providers[0][1], OpenAICompatibleLlmClient)
+    assert prod_client._providers[0][1]._max_retries == 0
+    assert isinstance(prod_client._providers[1][1], OpenAICompatibleLlmClient)
+    assert prod_client._providers[1][1]._max_retries == 0
+    assert isinstance(prod_client._providers[2][1], OpenAICompatibleLlmClient)
+    assert prod_client._providers[2][1]._max_retries == 1
+
+
+def test_create_llm_client_custom_fallback_order_and_missing_primary_key_in_dev() -> None:
+    """Verify LLM_FALLBACK_PROVIDERS override and dev promotion when Gemini key is absent."""
+    custom = Settings(
+        environment="development",
+        llm_provider="gemini",
+        llm_fallback_providers="foundry,groq",
+        gemini_api_key="test-gemini-key",
+        groq_api_key="test-groq-key",
+        azure_ai_project_endpoint="https://example.services.ai.azure.com/api/projects/demo",
+        azure_openai_deployment="gpt-5",
+    )
+    custom_client = create_llm_client(custom)
+    assert isinstance(custom_client, FallbackLlmClient)
+    assert custom_client.provider_names == [
+        "gemini",
+        "foundry",
+        "groq",
+        "groq:openai/gpt-oss-20b",
+        "local",
+    ]
+
+    with pytest.raises(ValidationError, match="LLM_FALLBACK_PROVIDERS"):
+        Settings(llm_fallback_providers="groq,invalid_vendor")
+
+    dev_no_gemini = Settings(
+        environment="development",
+        llm_provider="gemini",
+        gemini_api_key=None,
+        google_api_key=None,
+        groq_api_key="test-groq-key",
+    )
+    promoted = create_llm_client(dev_no_gemini)
+    assert isinstance(promoted, FallbackLlmClient)
+    assert promoted.provider_names == ["groq", "groq:openai/gpt-oss-20b", "local"]
+
+
+@pytest.mark.parametrize(
+    ("exc_factory", "expected_reason", "min_cooldown"),
+    [
+        (
+            lambda: type("_PaymentReq", (Exception,), {"status_code": 402})(
+                "Payment required: out of credits"
+            ),
+            "quota_or_billing",
+            800.0,
+        ),
+        (
+            lambda: type("_PermissionDeniedError", (Exception,), {"status_code": 403})(
+                "Billing disabled for project"
+            ),
+            "quota_or_billing",
+            800.0,
+        ),
+        (
+            lambda: type("_Quota429", (Exception,), {"status_code": 429})(
+                "RESOURCE_EXHAUSTED: You exceeded your current quota (limit: 0)."
+            ),
+            "quota_or_billing",
+            800.0,
+        ),
+        (
+            lambda: type("_AuthenticationError", (Exception,), {"status_code": 401})(
+                "API_KEY_INVALID"
+            ),
+            "auth_or_model",
+            800.0,
+        ),
+        (
+            lambda: type("_NotFoundError", (Exception,), {"status_code": 404})(
+                "models/gemini-3.5-flash is not found"
+            ),
+            "auth_or_model",
+            800.0,
+        ),
+        (
+            lambda: type("_BadRequestError", (Exception,), {"status_code": 400})(
+                "Invalid JSON schema field"
+            ),
+            "response_error",
+            10.0,
+        ),
+    ],
+)
+async def test_fallback_llm_client_fails_over_on_gemini_credit_quota_auth_and_schema_errors(
+    exc_factory: Any,
+    expected_reason: str,
+    min_cooldown: float,
+) -> None:
+    """Gemini credit, billing, auth, 404 model, and 400 schema errors fail over immediately."""
+
+    class _FailingGemini:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            self.calls += 1
+            raise exc_factory()
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            self.calls += 1
+            raise exc_factory()
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            self.calls += 1
+            raise exc_factory()
+
+    reset_request_llm_attribution()
+    gemini = _FailingGemini()
+    groq = DeterministicLocalLlmClient()
+    client = FallbackLlmClient(
+        [("gemini", gemini), ("groq", groq)],
+        quota_cooldown_seconds=900.0,
+        transient_cooldown_seconds=30.0,
+    )
+
+    draft = await client.generate_sql("Show revenue", "", resolve_persona("APAC_Manager"))
+    assert "fact_sales" in draft.sql
+    assert gemini.calls == 1
+    assert get_request_llm_attribution() == ("groq", "gemini")
+
+    status = client.get_failover_status()
+    assert status["failover_active"] is True
+    assert status["active_provider"] == "groq"
+    assert status["last_provider_used"] == "groq"
+    assert status["cooldowns_active"]["gemini"]["reason"] == expected_reason
+    assert status["cooldowns_active"]["gemini"]["remaining_seconds"] >= min_cooldown
+
+    # Follow-up call skips cooled-down Gemini immediately
+    await client.synthesize_viz_and_narrative(
+        "Show revenue",
+        draft.sql,
+        ["region_code", "net_revenue"],
+        [{"region_code": "APAC", "net_revenue": 100.0}],
+        "ok",
+    )
+    assert gemini.calls == 1
+
+
+async def test_fallback_llm_propagates_bugs_and_raises_quota_exhausted() -> None:
+    """Propagate local TypeError bugs; raise LlmQuotaExceededError when all lack credits."""
+
+    class _QuotaError(Exception):
+        status_code = 402
+
+    class _BuggyLlm:
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            raise TypeError("unexpected local bug")
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            raise TypeError("unexpected local bug")
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            raise TypeError("unexpected local bug")
+
+    bug_client = FallbackLlmClient(
+        [("gemini", _BuggyLlm()), ("groq", DeterministicLocalLlmClient())]
+    )
+    with pytest.raises(TypeError, match="unexpected local bug"):
+        await bug_client.generate_sql("Show revenue", "", resolve_persona("APAC_Manager"))
+
+    class _OutOfCreditsLlm:
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            raise _QuotaError("RESOURCE_EXHAUSTED: out of credits")
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            raise _QuotaError("RESOURCE_EXHAUSTED: out of credits")
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            raise _QuotaError("RESOURCE_EXHAUSTED: out of credits")
+
+    exhausted = FallbackLlmClient([("gemini", _OutOfCreditsLlm()), ("groq", _OutOfCreditsLlm())])
+    with pytest.raises(LlmQuotaExceededError, match="out of credits/quota"):
+        await exhausted.generate_sql("Show revenue", "", resolve_persona("APAC_Manager"))
+
+
+async def test_graph_surfaces_groq_failover_in_stage_update_and_state() -> None:
+    """When Gemini fails over to Groq mid-turn, graph emits failover detail in SSE stage updates."""
+
+    class _QuotaError(Exception):
+        status_code = 429
+
+    class _ExhaustedGemini:
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            raise _QuotaError("RESOURCE_EXHAUSTED: quota exceeded (limit: 0)")
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            raise _QuotaError("RESOURCE_EXHAUSTED: quota exceeded (limit: 0)")
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            raise _QuotaError("RESOURCE_EXHAUSTED: quota exceeded (limit: 0)")
+
+    reset_request_llm_attribution()
+    fallback_client = FallbackLlmClient(
+        [("gemini", _ExhaustedGemini()), ("groq", DeterministicLocalLlmClient())]
+    )
+    deps = PipelineDeps(
+        settings=Settings(environment="development", llm_provider="local"),
+        app_engine=None,
+        reader_engine=None,
+        retriever=None,
+        firewall=SqlFirewall.from_default_catalog(),
+        optimizer=FinOpsOptimizer(),
+        cache=None,
+        llm=fallback_client,
+    )
+    graph = build_sentinel_graph(deps)
+    events: list[dict[str, Any]] = []
+    async for chunk in graph.astream(
+        {
+            "request_id": "req-failover-1",
+            "prompt": "Show November 2026 revenue",
+            "user": resolve_persona("APAC_Manager"),
+        },
+        stream_mode="custom",
+    ):
+        events.append(chunk)
+
+    compiler_done = [
+        e["data"]["detail"]
+        for e in events
+        if e["event"] == "stage_update"
+        and e["data"]["stage"] == "nl2sql_compiler"
+        and e["data"]["status"] == "completed"
+    ]
+    assert compiler_done
+    assert "via groq" in compiler_done[0]
+    assert "failover from gemini" in compiler_done[0]
+
+    viz_done = [
+        e["data"]["detail"]
+        for e in events
+        if e["event"] == "stage_update"
+        and e["data"]["stage"] == "viz_and_narrative"
+        and e["data"]["status"] == "completed"
+    ]
+    assert viz_done
+    assert "via groq" in viz_done[0]

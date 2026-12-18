@@ -22,6 +22,7 @@ Integration:
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Sequence
 
@@ -31,6 +32,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.semantic.embeddings import EmbeddingProvider
 from app.semantic.indexer import format_pgvector_literal
 from app.semantic.models import HybridSearchResult, RetrievalHit
+
+logger = logging.getLogger("sentinelbi.semantic.retriever")
 
 DEFAULT_RRF_K = 60
 DEFAULT_TOP_K = 8
@@ -252,6 +255,106 @@ _HYBRID_RRF_SQL_TEMPLATE = """
     """
 
 
+_LEXICAL_ONLY_RRF_SQL_TEMPLATE = """
+    WITH english_candidates AS (
+        SELECT
+            doc_id,
+            ts_rank_cd(
+                search_text_en,
+                websearch_to_tsquery('english', :en_query),
+                32
+            )::double precision AS rank_score
+        FROM semantic_catalog_embeddings
+        WHERE {fts_type_filter}websearch_to_tsquery('english', :en_query) <> ''::tsquery
+          AND search_text_en @@ websearch_to_tsquery('english', :en_query)
+        ORDER BY rank_score DESC, doc_id ASC
+        LIMIT :candidate_limit
+    ),
+    english_arm AS (
+        SELECT
+            doc_id,
+            ROW_NUMBER() OVER (ORDER BY rank_score DESC, doc_id ASC) AS rank_en,
+            rank_score AS english_rank_score
+        FROM english_candidates
+    ),
+    simple_candidates AS (
+        SELECT
+            doc_id,
+            ts_rank_cd(
+                search_text_simple,
+                websearch_to_tsquery('simple', :simple_query),
+                32
+            )::double precision AS rank_score
+        FROM semantic_catalog_embeddings
+        WHERE {fts_type_filter}websearch_to_tsquery('simple', :simple_query) <> ''::tsquery
+          AND search_text_simple @@ websearch_to_tsquery('simple', :simple_query)
+        ORDER BY rank_score DESC, doc_id ASC
+        LIMIT :candidate_limit
+    ),
+    simple_arm AS (
+        SELECT
+            doc_id,
+            ROW_NUMBER() OVER (ORDER BY rank_score DESC, doc_id ASC) AS rank_simple,
+            rank_score AS simple_rank_score
+        FROM simple_candidates
+    ),
+    combined AS (
+        SELECT
+            doc_id,
+            rank_en,
+            NULL::bigint AS rank_simple,
+            english_rank_score,
+            0.0::double precision AS simple_rank_score,
+            (1.0 / (:rrf_k + rank_en))::double precision AS rrf_part
+        FROM english_arm
+        UNION ALL
+        SELECT
+            doc_id,
+            NULL::bigint AS rank_en,
+            rank_simple,
+            0.0::double precision AS english_rank_score,
+            simple_rank_score,
+            (1.0 / (:rrf_k + rank_simple))::double precision AS rrf_part
+        FROM simple_arm
+    ),
+    fused AS (
+        SELECT
+            doc_id,
+            SUM(rrf_part) AS rrf_score,
+            NULL::bigint AS rank_vector,
+            MIN(rank_en) AS rank_english,
+            MIN(rank_simple) AS rank_simple,
+            0.0::double precision AS vector_similarity,
+            MAX(english_rank_score) AS english_rank_score,
+            MAX(simple_rank_score) AS simple_rank_score
+        FROM combined
+        GROUP BY doc_id
+    )
+    SELECT
+        s.doc_id,
+        s.object_type,
+        s.object_name,
+        s.description,
+        s.synonyms,
+        s.ddl_context,
+        f.rrf_score,
+        f.rank_vector,
+        f.rank_english,
+        f.rank_simple,
+        f.vector_similarity,
+        f.english_rank_score,
+        f.simple_rank_score
+    FROM fused AS f
+    JOIN semantic_catalog_embeddings AS s ON s.doc_id = f.doc_id
+    ORDER BY
+        f.rrf_score DESC,
+        f.rank_simple ASC NULLS LAST,
+        f.rank_english ASC NULLS LAST,
+        s.doc_id ASC
+    LIMIT :top_k
+    """
+
+
 def _build_hybrid_rrf_sql(*, filtered: bool) -> TextClause:
     """Build single-query Hybrid RRF SQL with optional `object_type` pushdown filter."""
     # Omit the `object_type` filter completely in the unfiltered variant so PostgreSQL keeps
@@ -263,8 +366,16 @@ def _build_hybrid_rrf_sql(*, filtered: bool) -> TextClause:
     )
 
 
+def _build_lexical_only_rrf_sql(*, filtered: bool) -> TextClause:
+    """Build 2-arm lexical GIN RRF SQL used if remote query embedding is unavailable."""
+    fts_type_filter = "object_type = ANY(:object_types)\n          AND " if filtered else ""
+    return text(_LEXICAL_ONLY_RRF_SQL_TEMPLATE.format(fts_type_filter=fts_type_filter))
+
+
 _HYBRID_RRF_SQL = _build_hybrid_rrf_sql(filtered=False)
 _HYBRID_RRF_FILTERED_SQL = _build_hybrid_rrf_sql(filtered=True)
+_LEXICAL_ONLY_RRF_SQL = _build_lexical_only_rrf_sql(filtered=False)
+_LEXICAL_ONLY_RRF_FILTERED_SQL = _build_lexical_only_rrf_sql(filtered=True)
 
 
 def prepare_lexical_queries(raw_query: str) -> tuple[str, str]:
@@ -419,25 +530,40 @@ class HybridSemanticRetriever:
                 raise ValueError(f"Unsupported object_types filter: {sorted(invalid)}")
 
         en_query, simple_query = prepare_lexical_queries(query)
-        query_vec = await self._embedding_provider.embed_query(query)
-        vec_literal = format_pgvector_literal(
-            query_vec,
-            expected_dim=self._embedding_provider.dimensions,
-        )
+        vec_literal: str | None = None
+        try:
+            query_vec = await self._embedding_provider.embed_query(query)
+            vec_literal = format_pgvector_literal(
+                query_vec,
+                expected_dim=self._embedding_provider.dimensions,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Embedding provider failed during hybrid retrieval (%s); "
+                "falling back to lexical-only GIN RRF",
+                type(exc).__name__,
+            )
 
         params: dict[str, object] = {
-            "query_embedding": vec_literal,
             "en_query": en_query,
             "simple_query": simple_query,
             "candidate_limit": resolved_cand,
             "rrf_k": resolved_rrf_k,
             "top_k": top_k,
         }
-        if validated_types is not None:
-            params["object_types"] = validated_types
-            sql_stmt = _HYBRID_RRF_FILTERED_SQL
+        if vec_literal is not None:
+            params["query_embedding"] = vec_literal
+            if validated_types is not None:
+                params["object_types"] = validated_types
+                sql_stmt = _HYBRID_RRF_FILTERED_SQL
+            else:
+                sql_stmt = _HYBRID_RRF_SQL
         else:
-            sql_stmt = _HYBRID_RRF_SQL
+            if validated_types is not None:
+                params["object_types"] = validated_types
+                sql_stmt = _LEXICAL_ONLY_RRF_FILTERED_SQL
+            else:
+                sql_stmt = _LEXICAL_ONLY_RRF_SQL
 
         async with self._engine.connect() as conn:
             rows = (await conn.execute(sql_stmt, params)).mappings().all()

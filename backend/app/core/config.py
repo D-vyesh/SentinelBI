@@ -26,7 +26,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
@@ -36,6 +36,7 @@ _PLACEHOLDER_MARKER = "CHANGE_ME"
 _STRICT_HTTPS_ORIGIN_RE = re.compile(r"^https://[A-Za-z0-9.-]+(?::\d+)?$")
 _INSECURE_PG_SSL_MODES = frozenset({"disable", "allow", "prefer"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_ALLOWED_FALLBACK_LLM_PROVIDERS = frozenset({"foundry", "azure", "gemini", "groq"})
 
 
 class Settings(BaseSettings):
@@ -81,6 +82,10 @@ class Settings(BaseSettings):
 
     # LLM & embedding providers
     llm_provider: Literal["foundry", "azure", "gemini", "groq", "local"] = "gemini"
+    llm_fallback_providers: str = ""
+    llm_rate_limit_cooldown_seconds: float = Field(default=60.0, ge=5.0, le=3600.0)
+    llm_quota_cooldown_seconds: float = Field(default=900.0, ge=30.0, le=86400.0)
+    llm_transient_cooldown_seconds: float = Field(default=30.0, ge=5.0, le=600.0)
     embedding_provider: Literal["auto", "azure", "gemini", "local"] = "auto"
     azure_ai_project_endpoint: str | None = None
     azure_openai_deployment: str | None = None
@@ -108,6 +113,20 @@ class Settings(BaseSettings):
 
     # Observability
     applicationinsights_connection_string: str | None = None
+
+    @field_validator("llm_fallback_providers")
+    @classmethod
+    def _validate_llm_fallback_providers(cls, value: str) -> str:
+        for raw in value.split(","):
+            cleaned = raw.strip().lower()
+            if not cleaned:
+                continue
+            if cleaned not in _ALLOWED_FALLBACK_LLM_PROVIDERS:
+                raise ValueError(
+                    f"Unsupported provider {cleaned!r} in LLM_FALLBACK_PROVIDERS; "
+                    f"allowed: {sorted(_ALLOWED_FALLBACK_LLM_PROVIDERS)}"
+                )
+        return value
 
     @model_validator(mode="after")
     def _reject_placeholders_in_non_dev(self) -> Settings:
@@ -232,6 +251,21 @@ class Settings(BaseSettings):
     def resolved_gemini_api_key(self) -> str | None:
         """Return the configured Gemini API key (supporting GEMINI_API_KEY or GOOGLE_API_KEY)."""
         return self.gemini_api_key or self.google_api_key
+
+    @property
+    def resolved_llm_fallback_providers(self) -> list[str]:
+        """Return canonical, deduplicated fallback LLM provider names in priority order."""
+        ordered: list[str] = []
+        seen: set[str] = set()
+        for raw in self.llm_fallback_providers.split(","):
+            cleaned = raw.strip().lower()
+            if not cleaned:
+                continue
+            canonical = "foundry" if cleaned == "azure" else cleaned
+            if canonical not in seen:
+                seen.add(canonical)
+                ordered.append(canonical)
+        return ordered
 
     @property
     def resolved_database_admin_url(self) -> str:

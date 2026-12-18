@@ -105,6 +105,21 @@ export function ApiStatus({
         />
       </span>
       <span>{label}</span>
+      {state === "online" &&
+        healthQuery.data?.llm_failover_active &&
+        healthQuery.data?.llm_provider && (
+          <span
+            className={cn(
+              "rounded-md px-1.5 py-px text-[0.6875rem] font-medium",
+              tone === "dark"
+                ? "bg-amber-400/20 text-amber-200"
+                : "bg-warning-soft text-warning-ink",
+            )}
+            title={`Automatic LLM failover active — serving via ${healthQuery.data.llm_provider}`}
+          >
+            Failover: {healthQuery.data.llm_provider}
+          </span>
+        )}
       {showEnvironment && healthQuery.data?.environment && (
         <span
           className={cn(

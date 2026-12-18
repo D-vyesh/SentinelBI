@@ -12,6 +12,7 @@ from app.agents.graph import PipelineDeps, build_sentinel_graph
 from app.agents.llm import (
     DeterministicLocalLlmClient,
     LlmProviderUnavailableError,
+    LlmQuotaExceededError,
     LlmRateLimitError,
 )
 from app.agents.schemas import IntentDecision, SqlDraft, VizAndNarrative
@@ -246,4 +247,69 @@ async def test_chat_stream_surfaces_llm_provider_unavailable_error_cleanly() -> 
         assert len(err_events) == 1
         assert err_events[0]["code"] == "LLM_PROVIDER_UNAVAILABLE"
         assert "unreachable" in err_events[0]["message"].lower()
+        assert events[-1][0] == "done"
+
+
+async def test_chat_stream_surfaces_llm_quota_exceeded_error_cleanly() -> None:
+    """When all LLM providers are out of credits/quota, emit LLM_QUOTA_EXCEEDED SSE error."""
+
+    class _OutOfCreditsLlm:
+        async def classify_intent(self, prompt: str, user: UserContext) -> IntentDecision:
+            return IntentDecision(
+                intent="analytics",
+                needs_sql=True,
+                metric_hints=[],
+                rationale="test",
+            )
+
+        async def generate_sql(
+            self,
+            prompt: str,
+            semantic_context: str,
+            user: UserContext,
+            *,
+            prior_error: str | None = None,
+            prior_sql: str | None = None,
+        ) -> SqlDraft:
+            raise LlmQuotaExceededError(
+                "All configured LLM providers are out of credits/quota or unauthorized."
+            )
+
+        async def synthesize_viz_and_narrative(
+            self,
+            prompt: str,
+            sql: str,
+            columns: list[str],
+            rows: list[dict[str, Any]],
+            finops_summary: str,
+        ) -> VizAndNarrative:
+            raise AssertionError("Should not reach narrative synthesis")
+
+    test_app = create_app()
+    deps = PipelineDeps(
+        settings=Settings(environment="development", llm_provider="local"),
+        app_engine=None,
+        reader_engine=None,
+        retriever=None,
+        firewall=SqlFirewall.from_default_catalog(),
+        optimizer=FinOpsOptimizer(),
+        cache=None,
+        llm=_OutOfCreditsLlm(),
+    )
+    test_app.state.sentinel_graph = build_sentinel_graph(deps)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=test_app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.post(
+            "/api/v1/chat/stream",
+            json={"prompt": "Show APAC revenue", "persona": "APAC_Manager"},
+        )
+        assert resp.status_code == 200
+        events = _parse_sse_wire(resp.text)
+        err_events = [data for name, data in events if name == "error"]
+        assert len(err_events) == 1
+        assert err_events[0]["code"] == "LLM_QUOTA_EXCEEDED"
+        assert "credits/quota" in err_events[0]["message"].lower()
         assert events[-1][0] == "done"

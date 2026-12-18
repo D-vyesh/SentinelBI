@@ -1,4 +1,4 @@
-// SentinelBI — Azure Container Apps Module (Consumption Plan: 0.5 vCPU, 1.0 GiB, 0..2 replicas)
+// SentinelBI — Azure Container Apps Module (Consumption Plan: 0.5 vCPU, 1.0 GiB, 1..2 replicas)
 // Pulls container image from ghcr.io, authenticates to Key Vault via User-Assigned Managed Identity,
 // enforces HTTPS-only ingress + strict CORS for Static Web Apps Free tier, and wires OTel telemetry.
 
@@ -75,6 +75,19 @@ param bindRedisKeyVaultSecret bool = false
 
 @description('Bind optional Key Vault secret `cockpit-access-code` for browser passcode sign-in.')
 param bindCockpitAccessCodeSecret bool = false
+
+@description('Bind optional Key Vault secret `groq-api-key` for Gemini-to-Groq failover when llmProvider is not groq.')
+param bindGroqFallbackKeyVaultSecret bool = false
+
+@description('Minimum number of warm Container App replicas (1 keeps the API continuously online; 0 enables scale-to-zero).')
+@minValue(0)
+@maxValue(2)
+param minReplicas int = 1
+
+@description('Maximum number of Container App replicas under concurrent HTTP load.')
+@minValue(1)
+@maxValue(10)
+param maxReplicas int = 2
 
 @description('Standard Azure resource attribution tags.')
 param tags object
@@ -204,7 +217,7 @@ var geminiKvSecrets = bindRuntimeKeyVaultSecrets && (llmProvider == 'gemini' || 
     ]
   : []
 
-var groqKvSecrets = bindRuntimeKeyVaultSecrets && llmProvider == 'groq'
+var groqKvSecrets = bindRuntimeKeyVaultSecrets && (llmProvider == 'groq' || bindGroqFallbackKeyVaultSecret)
   ? [
       {
         name: 'groq-api-key'
@@ -331,7 +344,7 @@ var geminiEnvVars = bindRuntimeKeyVaultSecrets && (llmProvider == 'gemini' || em
     ]
   : []
 
-var groqEnvVars = bindRuntimeKeyVaultSecrets && llmProvider == 'groq'
+var groqEnvVars = bindRuntimeKeyVaultSecrets && (llmProvider == 'groq' || bindGroqFallbackKeyVaultSecret)
   ? [
       {
         name: 'GROQ_API_KEY'
@@ -456,8 +469,8 @@ resource containerApp 'Microsoft.App/containerApps@2025-01-01' = {
         }
       ]
       scale: {
-        minReplicas: 0
-        maxReplicas: 2
+        minReplicas: minReplicas
+        maxReplicas: maxReplicas
         rules: [
           {
             name: 'http-concurrency'

@@ -4,7 +4,7 @@
 //   2. Azure Key Vault Standard with RBAC & Purge Protection (`modules/key-vault.bicep`)
 //   3. Azure Database for PostgreSQL Flexible Server PG18 Standard_B1ms 32 GB (`modules/postgres-flex.bicep`)
 //   4. Azure Static Web Apps Free Tier (`modules/static-web-app.bicep`)
-//   5. Azure Container Apps Consumption 0.5 vCPU / 1.0 GiB (min: 0, max: 2, ghcr.io) (`modules/container-apps.bicep`)
+//   5. Azure Container Apps Consumption 0.5 vCPU / 1.0 GiB (min: 1, max: 2, ghcr.io) (`modules/container-apps.bicep`)
 
 targetScope = 'resourceGroup'
 
@@ -103,6 +103,19 @@ param bindRedisKeyVaultSecret bool = false
 @description('Enable optional Key Vault `cockpit-access-code` secret binding for workspace Sign-In UI.')
 param bindCockpitAccessCodeSecret bool = false
 
+@description('Enable optional Key Vault `groq-api-key` secret binding for automatic Gemini-to-Groq failover.')
+param bindGroqFallbackKeyVaultSecret bool = false
+
+@description('Minimum number of warm Container App replicas (1 keeps the server continuously online 24/7).')
+@minValue(0)
+@maxValue(2)
+param containerAppMinReplicas int = 1
+
+@description('Maximum number of Container App replicas under concurrent HTTP load.')
+@minValue(1)
+@maxValue(10)
+param containerAppMaxReplicas int = 2
+
 var normalizedEnv = toLower(replace(environmentName, '_', '-'))
 var resourceToken = toLower(uniqueString(resourceGroup().id, normalizedEnv, location))
 var shortToken = take(resourceToken, 8)
@@ -198,6 +211,9 @@ module containerApps './modules/container-apps.bicep' = {
     bindRuntimeKeyVaultSecrets: bindRuntimeKeyVaultSecrets
     bindRedisKeyVaultSecret: bindRedisKeyVaultSecret
     bindCockpitAccessCodeSecret: bindCockpitAccessCodeSecret
+    bindGroqFallbackKeyVaultSecret: bindGroqFallbackKeyVaultSecret
+    minReplicas: containerAppMinReplicas
+    maxReplicas: containerAppMaxReplicas
     tags: commonTags
   }
 }

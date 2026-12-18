@@ -8,6 +8,9 @@ export interface HealthResponse {
   status: string;
   service: string;
   environment?: string;
+  llm_provider?: string;
+  llm_failover_active?: boolean;
+  llm_chain?: string[];
 }
 
 export interface AuthStatusResponse {

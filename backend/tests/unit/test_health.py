@@ -26,13 +26,54 @@ from app.main import create_app
 async def test_health_endpoint_returns_ok_and_request_id(
     async_client: AsyncClient,
 ) -> None:
-    """Verify /health returns 200 OK with x-request-id header."""
+    """Verify /health returns 200 OK with x-request-id header and safe LLM status."""
     response = await async_client.get("/health")
     assert response.status_code == 200
     payload = response.json()
     assert payload["status"] == "ok"
     assert payload["service"] == "sentinelbi"
+    assert "llm_provider" in payload
+    assert isinstance(payload["llm_failover_active"], bool)
     assert "x-request-id" in response.headers
+
+
+async def test_health_endpoint_reports_active_groq_failover_without_leaking_secrets() -> None:
+    """Verify /health surfaces active Groq failover state when Gemini is cooling down."""
+    from types import SimpleNamespace
+
+    from app.agents.llm import DeterministicLocalLlmClient, FallbackLlmClient
+    from app.governance.personas import resolve_persona
+
+    class _QuotaError(Exception):
+        status_code = 402
+
+    class _DeadGemini:
+        async def classify_intent(self, prompt: str, user: object) -> object:
+            raise _QuotaError("out of credits")
+
+        async def generate_sql(self, *args: object, **kwargs: object) -> object:
+            raise _QuotaError("out of credits")
+
+        async def synthesize_viz_and_narrative(self, *args: object, **kwargs: object) -> object:
+            raise _QuotaError("out of credits")
+
+    fallback = FallbackLlmClient(
+        [("gemini", _DeadGemini()), ("groq", DeterministicLocalLlmClient())]  # type: ignore[list-item]
+    )
+    await fallback.generate_sql("Show revenue", "", resolve_persona("APAC_Manager"))
+
+    test_app = create_app()
+    test_app.state.pipeline_deps = SimpleNamespace(llm=fallback)
+    async with AsyncClient(
+        transport=ASGITransport(app=test_app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.get("/health")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["llm_provider"] == "groq"
+        assert body["llm_failover_active"] is True
+        assert body["llm_chain"] == ["gemini", "groq"]
 
 
 async def test_request_id_sanitization_rejects_unsafe_header(

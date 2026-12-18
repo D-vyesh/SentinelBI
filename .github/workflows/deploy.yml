@@ -134,6 +134,9 @@ jobs:
           BIND_RUNTIME_KV_SECRETS: ${{ vars.BIND_RUNTIME_KV_SECRETS || 'false' }}
           BIND_REDIS_KV_SECRET: ${{ vars.BIND_REDIS_KV_SECRET || 'false' }}
           BIND_COCKPIT_ACCESS_CODE_SECRET: ${{ vars.BIND_COCKPIT_ACCESS_CODE_SECRET || 'false' }}
+          BIND_GROQ_FALLBACK_KV_SECRET: ${{ vars.BIND_GROQ_FALLBACK_KV_SECRET || 'false' }}
+          CONTAINER_APP_MIN_REPLICAS: ${{ vars.CONTAINER_APP_MIN_REPLICAS || '1' }}
+          CONTAINER_APP_MAX_REPLICAS: ${{ vars.CONTAINER_APP_MAX_REPLICAS || '2' }}
         run: |
           # Pass secrets via env + infra/main.bicepparam (never via CLI --parameters argv)
           az deployment group what-if \
@@ -159,6 +162,9 @@ jobs:
           BIND_RUNTIME_KV_SECRETS: ${{ vars.BIND_RUNTIME_KV_SECRETS || 'false' }}
           BIND_REDIS_KV_SECRET: ${{ vars.BIND_REDIS_KV_SECRET || 'false' }}
           BIND_COCKPIT_ACCESS_CODE_SECRET: ${{ vars.BIND_COCKPIT_ACCESS_CODE_SECRET || 'false' }}
+          BIND_GROQ_FALLBACK_KV_SECRET: ${{ vars.BIND_GROQ_FALLBACK_KV_SECRET || 'false' }}
+          CONTAINER_APP_MIN_REPLICAS: ${{ vars.CONTAINER_APP_MIN_REPLICAS || '1' }}
+          CONTAINER_APP_MAX_REPLICAS: ${{ vars.CONTAINER_APP_MAX_REPLICAS || '2' }}
         run: |
           outputs="$(az deployment group create \
             --name "sentinelbi-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" \

@@ -17,6 +17,7 @@ from app.semantic.embeddings import (
     EMBEDDING_DIMENSIONS,
     AzureFoundryEmbeddingProvider,
     DeterministicLocalEmbeddingProvider,
+    FallbackEmbeddingProvider,
     GeminiEmbeddingProvider,
     create_embedding_provider,
 )
@@ -354,3 +355,128 @@ async def test_retriever_mocked_sql_binding_and_hit_mapping() -> None:
     assert captured["params"]["rrf_k"] == 60
     assert captured["params"]["candidate_limit"] == 25
     assert captured["params"]["object_types"] == ["metric"]
+
+
+def test_create_embedding_provider_auto_gemini_wraps_with_fallback() -> None:
+    """In auto mode with gemini, wrap Gemini embeddings in FallbackEmbeddingProvider."""
+    auto_gemini = Settings(
+        llm_provider="gemini",
+        embedding_provider="auto",
+        gemini_api_key="test-gemini-placeholder",
+    )
+    provider = create_embedding_provider(auto_gemini)
+    assert isinstance(provider, FallbackEmbeddingProvider)
+    assert provider.active_provider_name == "gemini"
+    assert provider.dimensions == EMBEDDING_DIMENSIONS
+
+
+async def test_fallback_embedding_provider_fails_over_to_local_on_gemini_quota_and_cools_down() -> (
+    None
+):
+    """On Gemini 429 RESOURCE_EXHAUSTED, cool down and serve local 1536-dim vectors."""
+
+    class _QuotaFailEmbedder:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        @property
+        def dimensions(self) -> int:
+            return EMBEDDING_DIMENSIONS
+
+        async def embed_documents(self, texts: Any) -> list[list[float]]:
+            self.calls += 1
+            req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/models")
+            resp = httpx.Response(
+                429,
+                request=req,
+                text='{"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}',
+            )
+            raise httpx.HTTPStatusError("429 RESOURCE_EXHAUSTED", request=req, response=resp)
+
+        async def embed_query(self, text: str) -> list[float]:
+            self.calls += 1
+            req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/models")
+            resp = httpx.Response(
+                429,
+                request=req,
+                text='{"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}',
+            )
+            raise httpx.HTTPStatusError("429 RESOURCE_EXHAUSTED", request=req, response=resp)
+
+    primary = _QuotaFailEmbedder()
+    wrapped = FallbackEmbeddingProvider(
+        primary,
+        DeterministicLocalEmbeddingProvider(),
+        primary_name="gemini",
+        quota_cooldown_seconds=900.0,
+    )
+
+    vec1 = await wrapped.embed_query("gross_margin_pct")
+    assert len(vec1) == EMBEDDING_DIMENSIONS
+    assert math.isclose(float(np.linalg.norm(vec1)), 1.0, abs_tol=1e-6)
+    assert primary.calls == 1
+    assert wrapped.primary_in_cooldown is True
+    assert wrapped.active_provider_name == "local"
+
+    # Subsequent calls during cooldown skip Gemini immediately
+    docs_vecs = await wrapped.embed_documents(["gross_margin_pct", "net_revenue"])
+    assert len(docs_vecs) == 2
+    assert primary.calls == 1
+
+
+async def test_retriever_falls_back_to_lexical_rrf_when_embedding_provider_raises() -> None:
+    """If an explicit embedding provider raises, HybridSemanticRetriever runs lexical GIN RRF."""
+    captured: dict[str, Any] = {}
+    fake_row = {
+        "doc_id": "metric:net_revenue",
+        "object_type": "metric",
+        "object_name": "net_revenue",
+        "description": "Net Revenue",
+        "synonyms": "revenue sales",
+        "ddl_context": "METRIC net_revenue",
+        "rrf_score": 2.0 / 61.0,
+        "rank_vector": None,
+        "rank_english": 1,
+        "rank_simple": 1,
+        "vector_similarity": 0.0,
+        "english_rank_score": 0.9,
+        "simple_rank_score": 0.9,
+    }
+
+    fake_result = MagicMock()
+    fake_result.mappings.return_value.all.return_value = [fake_row]
+    fake_conn = AsyncMock()
+
+    async def _exec(stmt: Any, params: dict[str, Any]) -> Any:
+        captured["params"] = params
+        return fake_result
+
+    fake_conn.execute.side_effect = _exec
+
+    class _FakeConnectCtx:
+        async def __aenter__(self) -> AsyncMock:
+            return fake_conn
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    fake_engine = MagicMock()
+    fake_engine.connect.return_value = _FakeConnectCtx()
+
+    class _ExplodingEmbedder:
+        @property
+        def dimensions(self) -> int:
+            return EMBEDDING_DIMENSIONS
+
+        async def embed_documents(self, texts: Any) -> list[list[float]]:
+            raise RuntimeError("Gemini quota exhausted")
+
+        async def embed_query(self, text: str) -> list[float]:
+            raise RuntimeError("Gemini quota exhausted")
+
+    retriever = HybridSemanticRetriever(fake_engine, _ExplodingEmbedder())
+    res = await retriever.retrieve("net revenue by region", top_k=5)
+    assert len(res.hits) == 1
+    assert res.hits[0].object_name == "net_revenue"
+    assert res.hits[0].rank_vector is None
+    assert "query_embedding" not in captured["params"]

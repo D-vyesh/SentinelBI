@@ -36,9 +36,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.agents.graph import PipelineDeps, _chunk_narrative, _record_audit_now
 from app.agents.llm import (
     LlmProviderUnavailableError,
+    LlmQuotaExceededError,
     LlmRateLimitError,
+    is_quota_or_billing_error,
     is_rate_limit_error,
     is_transient_provider_error,
+    reset_request_llm_attribution,
 )
 from app.governance.auth import resolve_chat_user
 from app.governance.personas import UserContext, resolve_persona
@@ -110,6 +113,7 @@ async def stream_chat(
     graph: Annotated[Any, Depends(_require_sentinel_graph)],
 ) -> AsyncIterable[ServerSentEvent]:
     """Stream SentinelBI's 7-node governed NL2SQL & FinOps pipeline over native FastAPI SSE."""
+    reset_request_llm_attribution()
     request_id = str(getattr(request.state, "request_id", str(uuid.uuid4())))
     raw_thread = body.thread_id or f"thread-{request_id}"
     # Namespace checkpoint thread_id by persona + region_hash to prevent cross-tenant state reuse.
@@ -237,7 +241,28 @@ async def stream_chat(
                 if isinstance(intent_out, dict) and "cache_hit" in intent_out:
                     cache_hit = bool(intent_out["cache_hit"])
     except Exception as exc:
-        if is_rate_limit_error(exc):
+        if is_quota_or_billing_error(exc):
+            logger.warning(
+                "LLM provider credits/quota exhausted during chat SSE stream (request_id=%s)",
+                request_id,
+            )
+            message = (
+                str(exc)
+                if isinstance(exc, LlmQuotaExceededError)
+                else (
+                    "All configured LLM providers are out of credits/quota. "
+                    "Please top up API credits or verify fallback provider keys."
+                )
+            )
+            yield ServerSentEvent(
+                event="error",
+                data={
+                    "code": "LLM_QUOTA_EXCEEDED",
+                    "message": message,
+                    "request_id": request_id,
+                },
+            )
+        elif is_rate_limit_error(exc):
             logger.warning(
                 "LLM provider rate-limited during chat SSE stream (request_id=%s)", request_id
             )
