@@ -40,3 +40,5 @@ lakehouse/warehouse/
 .DS_Store
 Thumbs.db
 .vscode/*.local.*
+
+#just push it 
